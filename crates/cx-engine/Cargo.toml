@@ -1,0 +1,19 @@
+[package]
+name = "cx-engine"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cx-core.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+plist.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+flate2.workspace = true
+bzip2.workspace = true
+tar.workspace = true
+walkdir.workspace = true
+image.workspace = true
+icns.workspace = true

@@ -1,24 +1,24 @@
 <div align="center">
 
-<img src="docs/logo.png" width="164" alt="CrossOver-RS logo" />
+<img src="docs/logo.png" width="160" alt="CrossOver-RS logo" />
 
 # CrossOver-RS
 
 **Native macOS AppKit remake of CrossOver 26.3 written from scratch in pure Rust.**  
 Zero Python. Zero Perl. Zero WebView. One 4.5 MB arm64 binary driving the open-source Wine / D3DMetal / DXMT / DXVK / MoltenVK stack directly.
 
-> **Entirely built by Gemini Neon.**
+> **Entirely reversed by Gemini Neon.**
 
 [![Release](https://img.shields.io/github/v/release/KawaseDev/crossover-rs?style=flat-square&color=f97316)](https://github.com/KawaseDev/crossover-rs/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/KawaseDev/crossover-rs/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/KawaseDev/crossover-rs/actions/workflows/ci.yml)
-[![Built by Gemini Neon](https://img.shields.io/badge/built%20by-Gemini%20Neon-8b5cf6?style=flat-square)](https://github.com/KawaseDev/crossover-rs)
+[![Reversed by Gemini Neon](https://img.shields.io/badge/reversed%20by-Gemini%20Neon-8b5cf6?style=flat-square)](https://github.com/KawaseDev/crossover-rs)
 [![Rust](https://img.shields.io/badge/rust-2024-orange?style=flat-square&logo=rust)](https://www.rust-lang.org)
 [![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon-111111?style=flat-square&logo=apple)](https://www.apple.com/macos)
 [![AppKit](https://img.shields.io/badge/UI-objc2--app--kit-0a84ff?style=flat-square)](https://github.com/madsmtm/objc2)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-2ea043?style=flat-square)](CONTRIBUTING.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-eab308?style=flat-square)](LICENSE)
 
-[Download Latest Release](https://github.com/KawaseDev/crossover-rs/releases/latest) · [Screenshots](#screenshots) · [Comparison](#crossover-263-vs-crossover-rs) · [Architecture](#architecture) · [Install](#install) · [Gaming Tips](#gaming--tuning-tips) · [Contributing](#contributing)
+[Download Latest Release](https://github.com/KawaseDev/crossover-rs/releases/latest) · [Screenshots](#screenshots) · [Comparison](#crossover-263-vs-crossover-rs) · [Architecture](#architecture) · [Install](#install) · [Tuning Tips](#tuning-tips) · [Contributing](#contributing)
 
 </div>
 
@@ -26,22 +26,11 @@ Zero Python. Zero Perl. Zero WebView. One 4.5 MB arm64 binary driving the open-s
 
 ## Screenshots
 
-<div align="center">
-
-**Bottle Inspector & Native AppKit UI**  
-<img src="docs/screenshots/bottle-view.png" width="840" alt="CrossOver-RS Bottle Detail View" />
-
-<br />
-
-**Live CrossTie Installer Pipeline (Steam + Dependencies + Logs)**  
-<img src="docs/screenshots/installer-view.png" width="840" alt="CrossOver-RS Live Installer" />
-
-<br />
-
-**Silent Hill f (Unreal Engine 5 / DX12 via D3DMetal + MetalFX) — Stable 60–80 FPS**  
-<img src="docs/screenshots/silent-hill-f.png" width="840" alt="Silent Hill f running via CrossOver-RS" />
-
-</div>
+<p align="center">
+  <a href="docs/screenshots/install-view.png"><img src="docs/screenshots/install-view.png" width="32%" alt="Install Catalog" /></a>
+  <a href="docs/screenshots/bottle-view.png"><img src="docs/screenshots/bottle-view.png" width="32%" alt="Bottle Inspector" /></a>
+  <a href="docs/screenshots/installer-detail.png"><img src="docs/screenshots/installer-detail.png" width="32%" alt="Installer Detail" /></a>
+</p>
 
 ---
 
@@ -137,15 +126,15 @@ Engine auto-discovery checks these locations in order:
 
 ---
 
-## Gaming & Tuning Tips
+## Tuning Tips
 
 <details>
 <summary><b>Unlock Full Native Retina Resolution (UE5 / DX12 Games)</b></summary>
 
 By default, Wine reports 2× scaled logical points (e.g. `1512 × 982` on a 14" MacBook Pro).
 1. Select your bottle → **ADVANCED SETTINGS** → turn **High Resolution Mode** ON (`RetinaMode = y`, `LogPixels = 192`).
-2. For DX12 / Unreal Engine 5 games like *Silent Hill f*, set **Graphics → `D3DMetal`**, **MSync → `On`**, and **DLSS → `On`** (enables MetalFX).
-3. If Steam's own Chromium UI feels heavy at 2× Retina (Valve disables GPU acceleration on Steam's webviews under Wine), turn off **Steam → Settings → Interface → Scale text and icons to match monitor settings** — Steam becomes snappy while games keep full native Retina resolution.
+2. For DX12 / Unreal Engine 5 games, set **Graphics → `D3DMetal`**, **MSync → `On`**, and **DLSS → `On`** (enables MetalFX).
+3. If Steam's own Chromium UI feels heavy at 2× Retina, turn off **Steam → Settings → Interface → Scale text and icons to match monitor settings** — Steam stays snappy while games keep full native Retina resolution.
 
 </details>
 
@@ -155,16 +144,6 @@ By default, Wine reports 2× scaled logical points (e.g. `1512 × 982` on a 14" 
 - **Per-launch**: Right-click any app tile → **Run with Options…** → **Add Environment Variable…** → **Metal Performance HUD** (`MTL_HUD_ENABLED=1`).
 - **Always-on for a bottle**: Add `"MTL_HUD_ENABLED" = "1"` under `[EnvironmentVariables]` in `cxbottle.conf`.
 - **In-game shortcuts**: `Shift + F9` toggles HUD visibility, `Shift + F7` cycles compact vs full graph.
-
-</details>
-
-<details>
-<summary><b>Using 2.4GHz USB Dongle Controllers (e.g. GameSir G7 Pro) on macOS</b></summary>
-
-macOS has no built-in USB driver for legacy Xbox 360 X-Input dongles.
-1. Switch the controller's dongle into **DInput / HID mode** (on the GameSir G7 Pro: hold **Share + Menu** for 3s so macOS `IOHIDDevice` detects `3537:1022`).
-2. In your bottle's `HKLM\System\CurrentControlSet\Services\winebus`, set `"Enable SDL"=dword:00000000`, `"DisableHidraw"=dword:00000000`, and allowlist your VID/PID under `...\Services\winebus\Devices\<vid>/<pid>` with `"Hidraw"=dword:00000001`.
-3. In Steam → **Settings → Controller**, enable **Steam Input for generic controllers**, map your inputs under **Details → Setup Device Inputs**, and set **Enable Steam Input** on your game.
 
 </details>
 
@@ -179,7 +158,6 @@ macOS has no built-in USB driver for legacy Xbox 360 X-Input dongles.
 - [x] Per-app native Mach-O Spotlight & Dock launchers
 - [x] Built-in GitHub Releases auto-updater + CI/release workflows
 - [ ] One-click **Metal Performance HUD** toggle in Bottle Advanced Settings
-- [ ] One-click **HID Controller Unlock** UI helper in Control Panels
 - [ ] Multi-language localization (`.lproj` strings)
 - [ ] Direct `CxManipClient` connection pool for instant registry edits without spawning `regedit.exe`
 
@@ -203,5 +181,5 @@ This project is an independent pure-Rust reimplementation of the macOS frontend 
 Licensed under the [MIT License](LICENSE).
 
 <div align="center">
-  <sub>made by kawase · built by Gemini Neon</sub>
+  <sub>made by kawase · entirely reversed by Gemini Neon</sub>
 </div>

@@ -1,0 +1,105 @@
+[package]
+name = "cx-app"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "CrossOver"
+path = "src/main.rs"
+
+[dependencies]
+cx-core.workspace = true
+cx-engine.workspace = true
+cx-catalog.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+objc2.workspace = true
+objc2-foundation = { version = "0.3.2", features = [
+    "NSArray",
+    "NSAttributedString",
+    "NSBundle",
+    "NSData",
+    "NSDate",
+    "NSDictionary",
+    "NSEnumerator",
+    "NSGeometry",
+    "NSNotification",
+    "NSObject",
+    "NSPathUtilities",
+    "NSProcessInfo",
+    "NSRange",
+    "NSRunLoop",
+    "NSString",
+    "NSThread",
+    "NSTimer",
+    "NSURL",
+    "NSUserDefaults",
+    "NSValue",
+] }
+objc2-core-foundation.workspace = true
+objc2-core-graphics.workspace = true
+objc2-app-kit = { version = "0.3.2", features = [
+    "NSAlert",
+    "NSAppearance",
+    "NSApplication",
+    "NSBezierPath",
+    "NSBox",
+    "NSButton",
+    "NSButtonCell",
+    "NSCell",
+    "NSClipView",
+    "NSColor",
+    "NSComboBox",
+    "NSControl",
+    "NSCursor",
+    "NSDragging",
+    "NSEvent",
+    "NSFont",
+    "NSFontDescriptor",
+    "NSGraphics",
+    "NSGraphicsContext",
+    "NSImage",
+    "NSImageCell",
+    "NSImageView",
+    "NSLayoutAnchor",
+    "NSLayoutConstraint",
+    "NSLayoutGuide",
+    "NSMenu",
+    "NSMenuItem",
+    "NSOpenPanel",
+    "NSPanel",
+    "NSParagraphStyle",
+    "NSPasteboard",
+    "NSPopUpButton",
+    "NSPopover",
+    "NSProgressIndicator",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSSavePanel",
+    "NSScreen",
+    "NSScrollView",
+    "NSScroller",
+    "NSSearchField",
+    "NSSecureTextField",
+    "NSSplitView",
+    "NSStackView",
+    "NSSwitch",
+    "NSTabView",
+    "NSTabViewItem",
+    "NSText",
+    "NSTextField",
+    "NSTextFieldCell",
+    "NSTextView",
+    "NSTrackingArea",
+    "NSUserInterfaceLayout",
+    "NSView",
+    "NSViewController",
+    "NSVisualEffectView",
+    "NSWindow",
+    "NSWindowController",
+    "NSWorkspace",
+    "block2",
+    "objc2-core-foundation",
+] }
+block2.workspace = true
+dispatch2.workspace = true

@@ -474,16 +474,18 @@ mod tests {
 
     #[test]
     fn parse_real_crossover_tie_database() {
-        let tie_path = Path::new(
-            "/Users/kawase/Applications/CrossOver.app/Contents/SharedSupport/CrossOver/share/crossover/data/crossover.tie",
-        );
+        let Some(engine) = EnginePaths::discover(None) else {
+            eprintln!("Skipping real crossover.tie test (engine not installed)");
+            return;
+        };
+        let tie_path = engine.crossover_tie();
         if !tie_path.is_file() {
             eprintln!("Skipping real crossover.tie test (file not found)");
             return;
         }
 
         let start = Instant::now();
-        let db = parse_tie_file(tie_path).expect("parse real crossover.tie");
+        let db = parse_tie_file(&tie_path).expect("parse real crossover.tie");
         let elapsed = start.elapsed();
         eprintln!(
             "Parsed real crossover.tie: {} unique apps, {} highlighted Mac apps in {:?}",
@@ -503,11 +505,9 @@ mod tests {
         );
 
         // Also test loading through SoftwareCatalog with real EnginePaths if available
-        let unknown_path = Path::new(
-            "/Users/kawase/Applications/CrossOver.app/Contents/SharedSupport/CrossOver/share/crossover/data/unknown.tie",
-        );
+        let unknown_path = engine.unknown_tie();
         let unknown_app = if unknown_path.is_file() {
-            let udb = parse_tie_file(unknown_path).expect("parse real unknown.tie");
+            let udb = parse_tie_file(&unknown_path).expect("parse real unknown.tie");
             udb.apps
                 .into_iter()
                 .find(|a| a.appid == "com.codeweavers.unknown")
@@ -611,15 +611,17 @@ mod tests {
 
     #[test]
     fn parse_detection_cd_and_revoke_fields_from_real_crossover_tie() {
-        let tie_path = Path::new(
-            "/Users/kawase/Applications/CrossOver.app/Contents/SharedSupport/CrossOver/share/crossover/data/crossover.tie",
-        );
+        let Some(engine) = EnginePaths::discover(None) else {
+            eprintln!("Skipping real crossover.tie detection parse test (engine not installed)");
+            return;
+        };
+        let tie_path = engine.crossover_tie();
         if !tie_path.is_file() {
             eprintln!("Skipping real crossover.tie detection parse test (file not found)");
             return;
         }
 
-        let db = parse_tie_file(tie_path).expect("parse real crossover.tie");
+        let db = parse_tie_file(&tie_path).expect("parse real crossover.tie");
 
         assert!(
             !db.revoked_ranges.is_empty(),
@@ -964,15 +966,17 @@ mod tests {
 
     #[test]
     fn parse_trebuchet_ms_self_extract_and_files_to_copy_from_real_crossover_tie() {
-        let tie_path = Path::new(
-            "/Users/kawase/Applications/CrossOver.app/Contents/SharedSupport/CrossOver/share/crossover/data/crossover.tie",
-        );
+        let Some(engine) = EnginePaths::discover(None) else {
+            eprintln!("Skipping real crossover.tie TrebuchetMS test (engine not installed)");
+            return;
+        };
+        let tie_path = engine.crossover_tie();
         if !tie_path.is_file() {
             eprintln!("Skipping real crossover.tie TrebuchetMS test (file not found)");
             return;
         }
 
-        let db = parse_tie_file(tie_path).expect("parse real crossover.tie");
+        let db = parse_tie_file(&tie_path).expect("parse real crossover.tie");
         let trebuc = db
             .apps
             .iter()

@@ -1021,7 +1021,7 @@ mod tests {
         fd.insert(
             "_CFURLString".into(),
             plist::Value::String(
-                "file:///Users/kawase/Applications/CrossOver/Steam/My%20Game.app/".into(),
+                "file:///Users/tester/Applications/CrossOver/Steam/My%20Game.app/".into(),
             ),
         );
         let mut td = plist::Dictionary::new();
@@ -1035,7 +1035,7 @@ mod tests {
         );
         let mut val = plist::Value::Dictionary(root);
 
-        let target = PathBuf::from("/Users/kawase/Applications/CrossOver/Steam/My Game.app");
+        let target = PathBuf::from("/Users/tester/Applications/CrossOver/Steam/My Game.app");
         assert!(dock_plist_contains_path(&val, &target));
         assert!(remove_path_from_dock_plist(&mut val, &target));
         assert!(!dock_plist_contains_path(&val, &target));

@@ -8,7 +8,8 @@ use std::sync::{mpsc, Arc};
 use cx_catalog::{AppProfile, SoftwareCatalog};
 use cx_core::{
     AppPreferences, BottleInfo, BottleTemplate, ControlPanelEntry, EnginePaths, GraphicsBackend,
-    HostCapabilities, InstalledSoftware, LauncherEntry, RunOptions, UserPaths, VulkanBackend,
+    HostCapabilities, InstalledSoftware, LauncherEntry, ReleaseInfo, RunOptions, UpdateCheckResult,
+    UserPaths, VulkanBackend,
 };
 use cx_engine::WineEngine;
 
@@ -127,6 +128,11 @@ pub enum BackgroundEvent {
         bottle_name: String,
         result: Result<String, String>,
     },
+    UpdateCheckFinished {
+        silent: bool,
+        result: Result<UpdateCheckResult, String>,
+    },
+    UpdateInstalled(Result<PathBuf, String>),
     Toast {
         title: String,
         message: String,
@@ -291,6 +297,10 @@ pub enum UiAction {
     ClearInstallerCache,
     OpenInstallerCacheInFinder,
     ShowSubmitRating(String),
+    CheckForUpdates {
+        silent: bool,
+    },
+    InstallUpdate(ReleaseInfo),
     ShowAbout,
     ShowLicense,
     OpenUrl(String),

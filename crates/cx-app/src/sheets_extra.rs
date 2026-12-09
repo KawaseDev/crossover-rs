@@ -1799,6 +1799,132 @@ impl ExtraSheets {
     pub fn hide_loading_crosstie_sheet(&self) {
         self.close_window("loading_crosstie");
     }
+
+    // -----------------------------------------------------------------------
+    // 9. GitHub Releases Auto-Updater Window (Sparkle-style native dialog)
+    // -----------------------------------------------------------------------
+
+    pub fn show_update_available_window(
+        &self,
+        mtm: MainThreadMarker,
+        release: &cx_core::ReleaseInfo,
+        engine: Option<&cx_core::EnginePaths>,
+        dispatch: &ActionDispatcher,
+    ) {
+        let window = make_dialog_window(mtm, "Software Update", 520.0, 380.0);
+        let bag = RetainBag::new();
+        let content = window.contentView().expect("dialog window has contentView");
+
+        let root = make_vertical_stack(mtm, 12.0);
+        content.addSubview(&root);
+        pin_edges(&root, &content, edge_insets(20.0, 22.0, 18.0, 22.0));
+
+        // Top header: icon + title + version summary
+        let hdr = make_horizontal_stack(mtm, 14.0);
+        let icon_view = NSImageView::initWithFrame(
+            NSImageView::alloc(mtm),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(56.0, 56.0)),
+        );
+        icon_view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+        if let Some(img) = load_crossover_icon(engine) {
+            icon_view.setImage(Some(&img));
+        }
+        set_fixed_size(&icon_view, 56.0, 56.0);
+        hdr.addArrangedSubview(&icon_view);
+
+        let hdr_text = make_vertical_stack(mtm, 4.0);
+        let title = make_label(
+            mtm,
+            "A new version of CrossOver-RS is available!",
+            15.0,
+            weight_bold(),
+            &color_label(),
+        );
+        let subtitle = make_wrapping_label(
+            mtm,
+            &format!(
+                "{} is now available (you have v{}). Would you like to download and install it from GitHub?",
+                release.name,
+                cx_core::CURRENT_VERSION
+            ),
+            12.0,
+            weight_regular(),
+            &color_secondary_label(),
+        );
+        hdr_text.addArrangedSubview(&title);
+        hdr_text.addArrangedSubview(&subtitle);
+        hdr.addArrangedSubview(&hdr_text);
+        root.addArrangedSubview(&hdr);
+        stretch_to_parent(&hdr, &root);
+
+        // Release notes label + scrollable NSTextView
+        let notes_hdr = make_label(mtm, "Release Notes:", 12.0, weight_semibold(), &color_label());
+        root.addArrangedSubview(&notes_hdr);
+
+        let scroll = NSScrollView::initWithFrame(
+            NSScrollView::alloc(mtm),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(476.0, 175.0)),
+        );
+        scroll.setHasVerticalScroller(true);
+        scroll.setBorderType(NSBorderType::BezelBorder);
+        scroll.setTranslatesAutoresizingMaskIntoConstraints(false);
+        set_fixed_height(&scroll, 175.0);
+
+        let tv = NSTextView::initWithFrame(
+            NSTextView::alloc(mtm),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(460.0, 170.0)),
+        );
+        tv.setEditable(false);
+        tv.setFont(Some(&font_system(12.0)));
+        let notes_text = if release.body.trim().is_empty() {
+            format!("See full release details at {}", release.html_url)
+        } else {
+            release.body.clone()
+        };
+        tv.setString(&ns_str(&notes_text));
+        scroll.setDocumentView(Some(&tv));
+        root.addArrangedSubview(&scroll);
+        stretch_to_parent(&scroll, &root);
+
+        let sep = make_separator(mtm);
+        root.addArrangedSubview(&sep);
+        stretch_to_parent(&sep, &root);
+
+        // Footer buttons
+        let footer = make_horizontal_stack(mtm, 10.0);
+
+        let d_gh = dispatch.clone();
+        let url_gh = release.html_url.clone();
+        let gh_btn = make_push_button(mtm, "View on GitHub", &bag, move || {
+            d_gh(UiAction::OpenUrl(url_gh.clone()));
+        });
+        footer.addArrangedSubview(&gh_btn);
+        footer.addArrangedSubview(&make_flexible_spacer(mtm));
+
+        let win_later = window.clone();
+        let later_btn = make_push_button(mtm, "Later", &bag, move || {
+            win_later.close();
+        });
+        later_btn.setKeyEquivalent(&ns_str("\u{1b}"));
+        footer.addArrangedSubview(&later_btn);
+
+        let win_install = window.clone();
+        let d_install = dispatch.clone();
+        let rel_clone = release.clone();
+        let install_btn = make_push_button(mtm, "Download & Install", &bag, move || {
+            d_install(UiAction::InstallUpdate(rel_clone.clone()));
+            win_install.close();
+        });
+        install_btn.setKeyEquivalent(&ns_str("\r"));
+        install_btn.setBezelColor(Some(&color_control_accent()));
+        install_btn.setEnabled(release.asset_url.is_some());
+        footer.addArrangedSubview(&install_btn);
+
+        root.addArrangedSubview(&footer);
+        stretch_to_parent(&footer, &root);
+
+        self.present_window("github_update", window, bag);
+    }
 }
 
 // ---------------------------------------------------------------------------

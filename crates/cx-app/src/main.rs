@@ -155,6 +155,11 @@ impl AppController {
             self.enqueue_action(UiAction::ShowRosettaSheet);
         }
 
+        // Silent GitHub Releases update check if enabled in Preferences
+        if self.state.borrow().prefs.check_for_updates {
+            self.enqueue_action(UiAction::CheckForUpdates { silent: true });
+        }
+
         // Start 50ms timer to drain background worker events cleanly on MainThread
         let weak_tx = self.dispatcher();
         let state_ref = self.state.clone();
@@ -440,6 +445,50 @@ impl AppController {
                     let _ = bottle_name;
                     needs_ui_sync = true;
                 }
+                BackgroundEvent::UpdateCheckFinished { silent, result } => match result {
+                    Ok(cx_core::UpdateCheckResult::UpdateAvailable(rel)) => {
+                        let ep = self.state.borrow().engine_paths.clone();
+                        let d = self.dispatcher();
+                        self.sheets
+                            .extra
+                            .show_update_available_window(self.mtm, &rel, ep.as_ref(), &d);
+                    }
+                    Ok(cx_core::UpdateCheckResult::UpToDate { current, latest }) => {
+                        if !silent {
+                            alerts.push((
+                                "CrossOver-RS is Up to Date".into(),
+                                format!(
+                                    "You are running v{} (latest GitHub release: v{}).",
+                                    current, latest
+                                ),
+                                false,
+                            ));
+                        }
+                    }
+                    Err(e) => {
+                        if !silent {
+                            alerts.push(("Update Check Failed".into(), e, true));
+                        }
+                    }
+                },
+                BackgroundEvent::UpdateInstalled(res) => match res {
+                    Ok(app_bundle) => {
+                        if show_confirm_alert(
+                            self.mtm,
+                            "Update Installed",
+                            "CrossOver-RS has been updated. Restart now to launch the new version?",
+                            "Restart Now",
+                            false,
+                        ) {
+                            cx_core::schedule_relaunch(&app_bundle);
+                            let app = NSApplication::sharedApplication(self.mtm);
+                            app.terminate(None);
+                        }
+                    }
+                    Err(e) => {
+                        alerts.push(("Update Failed".into(), e, true));
+                    }
+                },
                 BackgroundEvent::Toast {
                     title,
                     message,
@@ -482,12 +531,9 @@ impl AppController {
 
         match ma {
             MenuAction::About => self.enqueue_action(UiAction::ShowAbout),
-            MenuAction::CheckForUpdates => show_alert(
-                self.mtm,
-                "CrossOver is Up to Date",
-                "CrossOver Rust 26.3.0 is the latest version installed.",
-                false,
-            ),
+            MenuAction::CheckForUpdates => {
+                self.enqueue_action(UiAction::CheckForUpdates { silent: false });
+            }
             MenuAction::OpenPreferences => self.enqueue_action(UiAction::ShowPreferences),
             MenuAction::OpenFile => self.enqueue_action(UiAction::OpenFileDialog),
             MenuAction::OpenRecent { path, bottle } => {
@@ -1823,6 +1869,28 @@ impl AppController {
             UiAction::ShowAbout => {
                 let ep = self.state.borrow().engine_paths.clone();
                 self.sheets.show_about_window(self.mtm, ep.as_ref());
+            }
+            UiAction::CheckForUpdates { silent } => {
+                let tx = self.state.borrow().bg_tx.clone();
+                std::thread::spawn(move || {
+                    let res = cx_core::check_github_release(
+                        cx_core::GITHUB_REPO,
+                        cx_core::CURRENT_VERSION,
+                    )
+                    .map_err(|e| format!("{:#}", e));
+                    let _ = tx.send(BackgroundEvent::UpdateCheckFinished {
+                        silent,
+                        result: res,
+                    });
+                });
+            }
+            UiAction::InstallUpdate(release) => {
+                let tx = self.state.borrow().bg_tx.clone();
+                std::thread::spawn(move || {
+                    let res = cx_core::download_and_install_update(&release)
+                        .map_err(|e| format!("{:#}", e));
+                    let _ = tx.send(BackgroundEvent::UpdateInstalled(res));
+                });
             }
             UiAction::ShowLicense => {
                 let ep = self.state.borrow().engine_paths.clone();

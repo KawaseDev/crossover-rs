@@ -1,0 +1,43 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/cx-core",
+    "crates/cx-engine",
+    "crates/cx-catalog",
+    "crates/cx-app",
+]
+
+[workspace.package]
+version = "26.3.0"
+edition = "2024"
+license = "MIT"
+authors = ["CrossOver Rust Contributors"]
+
+[workspace.dependencies]
+anyhow = "1.0"
+thiserror = "2.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+plist = "1.10"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1.11", features = ["v4"] }
+quick-xml = "0.37"
+flate2 = "1.0"
+bzip2 = "0.5"
+tar = "0.4"
+zip = "2.2"
+image = { version = "0.25", default-features = false, features = ["png", "ico", "jpeg", "gif", "bmp"] }
+icns = "0.3"
+glob = "0.3"
+walkdir = "2.5"
+objc2 = "0.6.5"
+objc2-foundation = "0.3.2"
+objc2-core-foundation = "0.3.2"
+objc2-core-graphics = "0.3.2"
+objc2-app-kit = "0.3.2"
+block2 = "0.6.2"
+dispatch2 = "0.3.1"
+
+cx-core = { path = "crates/cx-core" }
+cx-engine = { path = "crates/cx-engine" }
+cx-catalog = { path = "crates/cx-catalog" }

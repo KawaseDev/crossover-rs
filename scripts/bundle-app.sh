@@ -29,8 +29,13 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$BIN_SRC" "$APP_DIR/Contents/MacOS/CrossOver"
 chmod +x "$APP_DIR/Contents/MacOS/CrossOver"
 
-# For local personal installs only (never in --dist release zips), reuse local icon assets if present
-if [[ "$DIST_MODE" == false ]]; then
+# Bundle our custom open-source Ferris x CrossOver icon in --dist builds;
+# for local personal installs, optionally reuse local icon assets if present.
+if [[ "$DIST_MODE" == true ]]; then
+  if [[ -f "$ROOT_DIR/assets/CrossOverRS.icns" ]]; then
+    cp "$ROOT_DIR/assets/CrossOverRS.icns" "$APP_DIR/Contents/Resources/CrossOver.icns"
+  fi
+else
   for candidate in "$HOME/Applications/CrossOver.app/Contents/Resources" "/Applications/CrossOver.app/Contents/Resources"; do
     if [[ -d "$candidate" ]]; then
       for icon in Assets.car CrossOver.icns c4pIcon.icns cxarchive.icns exeIcon.icns genericDocumentIcon.icns lnkIcon.icns tieIcon.icns app-icon-roundrect-mask.png; do
@@ -41,6 +46,9 @@ if [[ "$DIST_MODE" == false ]]; then
       break
     fi
   done
+  if [[ ! -f "$APP_DIR/Contents/Resources/CrossOver.icns" && -f "$ROOT_DIR/assets/CrossOverRS.icns" ]]; then
+    cp "$ROOT_DIR/assets/CrossOverRS.icns" "$APP_DIR/Contents/Resources/CrossOver.icns"
+  fi
 fi
 
 cat > "$APP_DIR/Contents/Info.plist" <<EOF

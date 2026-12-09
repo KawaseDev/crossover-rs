@@ -1,0 +1,20 @@
+[package]
+name = "cx-catalog"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cx-core.workspace = true
+cx-engine.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+quick-xml.workspace = true
+flate2.workspace = true
+bzip2.workspace = true
+tar.workspace = true
+zip.workspace = true
+glob.workspace = true
+walkdir.workspace = true
+chrono.workspace = true

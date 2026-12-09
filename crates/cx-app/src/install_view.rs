@@ -1015,17 +1015,25 @@ fn build_package_cell(
         &color_secondary_label(),
     );
     rating_lbl.setContentCompressionResistancePriority_forOrientation(
-        250.0,
+        750.0,
         NSLayoutConstraintOrientation::Horizontal,
     );
     rating_row.addArrangedSubview(&rating_lbl);
     text_col.addArrangedSubview(&rating_row);
+    text_col.setContentHuggingPriority_forOrientation(
+        100.0,
+        NSLayoutConstraintOrientation::Horizontal,
+    );
     rating_row
         .trailingAnchor()
         .constraintLessThanOrEqualToAnchor(&text_col.trailingAnchor())
         .setActive(true);
 
     hstack.addArrangedSubview(&text_col);
+    text_col
+        .trailingAnchor()
+        .constraintEqualToAnchor(&hstack.trailingAnchor())
+        .setActive(true);
 
     cell.addSubview(&hstack);
     pin_edges(&hstack, &cell, edge_insets(0.0, 8.0, 1.0, 8.0));

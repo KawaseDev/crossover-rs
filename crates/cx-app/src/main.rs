@@ -24,10 +24,13 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSMenu, NSMenuItem,
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSApplication,
+    NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply,
+    NSBitmapImageFileType, NSMenu, NSMenuItem,
 };
-use objc2_foundation::{NSArray, NSNotification, NSObject, NSObjectProtocol, NSString, NSTimer};
+use objc2_foundation::{
+    NSArray, NSDictionary, NSNotification, NSObject, NSObjectProtocol, NSString, NSTimer,
+};
 
 use cx_catalog::{
     clear_installer_cache, execute_install, fetch_icons_for_appids, load_or_fetch_icon_index,
@@ -63,6 +66,8 @@ struct AppController {
     timer_target: RefCell<Option<Retained<CxActionTarget>>>,
     timer: RefCell<Option<Retained<NSTimer>>>,
     dock_bag: RetainBag,
+    screenshot_out_dir: RefCell<Option<PathBuf>>,
+    screenshot_ticks: Cell<u32>,
 }
 
 impl AppController {
@@ -85,6 +90,8 @@ impl AppController {
             timer_target: RefCell::new(None),
             timer: RefCell::new(None),
             dock_bag: RetainBag::new(),
+            screenshot_out_dir: RefCell::new(None),
+            screenshot_ticks: Cell::new(0),
         });
 
         // Build self-referencing action dispatcher
@@ -279,6 +286,7 @@ impl AppController {
             }
         }
         if events.is_empty() {
+            self.maybe_step_screenshot_capture();
             return;
         }
 
@@ -503,9 +511,80 @@ impl AppController {
             self.sync_all_ui(false);
         }
 
+        self.maybe_step_screenshot_capture();
+
         for (title, msg, is_err) in alerts {
             show_alert(self.mtm, &title, &msg, is_err);
         }
+    }
+
+    fn maybe_step_screenshot_capture(&self) {
+        let Some(out_dir) = self.screenshot_out_dir.borrow().clone() else {
+            return;
+        };
+        let ready = {
+            let st = self.state.borrow();
+            !st.catalog_loading && !st.app_icons.is_empty()
+        };
+        let tick = self.screenshot_ticks.get();
+        if !ready && tick < 80 {
+            self.screenshot_ticks.set(tick + 1);
+            return;
+        }
+        // Only capture once
+        *self.screenshot_out_dir.borrow_mut() = None;
+
+        let _ = std::fs::create_dir_all(&out_dir);
+        let win = &self.main_window.window;
+        if let Some(dark) = unsafe { NSAppearance::appearanceNamed(NSAppearanceNameDarkAqua) } {
+            win.setAppearance(Some(&dark));
+        }
+        win.setFrame_display(
+            objc2_foundation::NSRect::new(
+                objc2_foundation::NSPoint::new(120.0, 120.0),
+                objc2_foundation::NSSize::new(1120.0, 740.0),
+            ),
+            true,
+        );
+        self.main_window
+            .split_view
+            .setPosition_ofDividerAtIndex(220.0, 0);
+
+        // 1. Install Browse view (2-column Popular Applications with real icons)
+        {
+            let mut st = self.state.borrow_mut();
+            st.route = NavigationRoute::Install;
+            st.install_state.selected_app = None;
+            st.install_state.search_query.clear();
+            st.install_state.target_bottle_hint = None;
+        }
+        self.sync_all_ui(false);
+        snapshot_window(win, &out_dir.join("install-view.png"));
+
+        // 2. Bottle Detail view (first bottle, e.g. Steam)
+        let first_bottle = self.state.borrow().bottles.first().map(|b| b.name.clone());
+        if let Some(bname) = first_bottle {
+            self.state.borrow_mut().route = NavigationRoute::Bottle(bname);
+            self.sync_all_ui(false);
+            snapshot_window(win, &out_dir.join("bottle-view.png"));
+        }
+
+        // 3. Install Detail view (Steam package details + checklist)
+        let steam_app = self
+            .state
+            .borrow()
+            .catalog
+            .as_ref()
+            .and_then(|c| c.get_by_appid("com.codeweavers.c4.206").cloned());
+        if let Some(app) = steam_app {
+            self.configure_install_for_app(app, None);
+            self.state.borrow_mut().route = NavigationRoute::Install;
+            self.sync_all_ui(false);
+            snapshot_window(win, &out_dir.join("installer-detail.png"));
+        }
+
+        let app = NSApplication::sharedApplication(self.mtm);
+        app.terminate(None);
     }
 
     fn enqueue_action(&self, action: UiAction) {
@@ -2392,6 +2471,7 @@ fn fallback_unknown_app() -> cx_catalog::AppProfile {
 struct CxAppDelegateIvars {
     controller: RefCell<Option<Rc<AppController>>>,
     cli_files: RefCell<Vec<PathBuf>>,
+    screenshot_dir: RefCell<Option<PathBuf>>,
 }
 
 define_class!(
@@ -2407,6 +2487,9 @@ define_class!(
         fn application_did_finish_launching(&self, _notification: &NSNotification) {
             let mtm = MainThreadMarker::from(self);
             let ctrl = AppController::new(mtm);
+            if let Some(dir) = self.ivars().screenshot_dir.borrow_mut().take() {
+                *ctrl.screenshot_out_dir.borrow_mut() = Some(dir);
+            }
             let files = std::mem::take(&mut *self.ivars().cli_files.borrow_mut());
             ctrl.start(files);
             ctrl.start_event_timer();
@@ -2469,12 +2552,38 @@ define_class!(
 );
 
 impl CxAppDelegate {
-    fn new(mtm: MainThreadMarker, cli_files: Vec<PathBuf>) -> Retained<Self> {
+    fn new(
+        mtm: MainThreadMarker,
+        cli_files: Vec<PathBuf>,
+        screenshot_dir: Option<PathBuf>,
+    ) -> Retained<Self> {
         let this = mtm.alloc::<Self>().set_ivars(CxAppDelegateIvars {
             controller: RefCell::new(None),
             cli_files: RefCell::new(cli_files),
+            screenshot_dir: RefCell::new(screenshot_dir),
         });
         unsafe { msg_send![super(this), init] }
+    }
+}
+
+fn snapshot_window(window: &objc2_app_kit::NSWindow, dest: &Path) {
+    let Some(content) = window.contentView() else {
+        return;
+    };
+    let target_view = unsafe { content.superview() }.unwrap_or(content);
+    target_view.layoutSubtreeIfNeeded();
+    window.displayIfNeeded();
+    let bounds = target_view.bounds();
+    let Some(rep) = target_view.bitmapImageRepForCachingDisplayInRect(bounds) else {
+        return;
+    };
+    target_view.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
+    let props = NSDictionary::new();
+    if let Some(png_data) = unsafe {
+        rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props)
+    } {
+        let bytes = unsafe { png_data.as_bytes_unchecked() };
+        let _ = std::fs::write(dest, bytes);
     }
 }
 
@@ -2574,18 +2683,26 @@ fn main() {
         return;
     }
 
+    let screenshot_dir = args
+        .iter()
+        .position(|a| a == "--capture-screenshots")
+        .and_then(|pos| args.get(pos + 1))
+        .map(PathBuf::from);
+
     let cli_files: Vec<PathBuf> = args
         .into_iter()
         .filter(|a| !a.starts_with('-'))
         .map(PathBuf::from)
-        .filter(|p| Path::new(p).exists())
+        .filter(|p| {
+            screenshot_dir.as_ref().map(|d| d != p).unwrap_or(true) && Path::new(p).exists()
+        })
         .collect();
 
     let mtm = MainThreadMarker::new().expect("CrossOver must run on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
 
-    let delegate = CxAppDelegate::new(mtm, cli_files);
+    let delegate = CxAppDelegate::new(mtm, cli_files, screenshot_dir);
     let delegate_proto = ProtocolObject::from_ref(&*delegate);
     app.setDelegate(Some(delegate_proto));
 

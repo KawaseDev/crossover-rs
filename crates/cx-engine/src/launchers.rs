@@ -18,13 +18,28 @@ const ROUNDRECT_INSET_FRACTION: f32 = 100.0 / 1024.0;
 const LSREGISTER_PATH: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 
 impl WineEngine {
-    /// Path to the standalone macOS `.app` launcher for a specific bottle entry:
-    /// `~/Applications/CrossOver/<Bottle>/<App>.app`.
+    /// Path to the standalone macOS `.app` launcher for a specific bottle entry.
+    /// Placed directly in `~/Applications/<App> (CrossOver).app` (when `programs_dir` is
+    /// `~/Applications/CrossOver`) so macOS Spotlight / Alt+Space indexes it immediately
+    /// as a top-level application and clearly distinguishes it from native macOS apps.
     pub fn launcher_bundle_path(&self, bottle_name: &str, entry_name: &str) -> PathBuf {
+        let display = format!("{} (CrossOver)", sanitize_bundle_name(entry_name));
+        let is_default_programs = self
+            .user
+            .programs_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n == "CrossOver")
+            .unwrap_or(false);
+        if is_default_programs {
+            if let Some(apps_dir) = self.user.programs_dir.parent() {
+                return apps_dir.join(format!("{}.app", display));
+            }
+        }
         self.user
             .programs_dir
             .join(sanitize_bundle_name(bottle_name))
-            .join(format!("{}.app", sanitize_bundle_name(entry_name)))
+            .join(format!("{}.app", display))
     }
 
     /// Whether a standalone `.app` launcher bundle currently exists for this app.
@@ -32,26 +47,39 @@ impl WineEngine {
         self.launcher_bundle_path(bottle_name, entry_name).is_dir()
     }
 
-    /// Create (or refresh) a standalone macOS `.app` launcher bundle for a single app
-    /// and register it with LaunchServices + Spotlight so it appears in Alt+Space.
+    /// Create (or refresh) a standalone native Mach-O macOS `.app` launcher bundle for a single
+    /// app and register it with LaunchServices + Spotlight so it appears in Alt+Space.
     pub fn create_app_launcher(
         &self,
         bottle: &BottleInfo,
         entry: &LauncherEntry,
         boot_crossover: bool,
     ) -> Result<PathBuf> {
-        let bottle_folder = self
-            .user
-            .programs_dir
-            .join(sanitize_bundle_name(&bottle.name));
-        fs::create_dir_all(&bottle_folder).with_context(|| {
-            format!("creating launcher folder {}", bottle_folder.display())
-        })?;
+        let bundle_dir = self.launcher_bundle_path(&bottle.name, &entry.name);
+        if let Some(parent) = bundle_dir.parent() {
+            fs::create_dir_all(parent).with_context(|| {
+                format!("creating launcher folder {}", parent.display())
+            })?;
+        }
 
-        let bundle_dir =
-            self.create_launcher_bundle_opts(bottle, entry, &bottle_folder, boot_crossover)?;
+        let bundle_dir = self.create_launcher_bundle_at(
+            bottle,
+            entry,
+            &bundle_dir,
+            &format!("{} (CrossOver)", entry.name),
+            boot_crossover,
+        )?;
 
-        // Register with LaunchServices & Spotlight so it's immediately searchable
+        // Ad-hoc sign the bundle so macOS LaunchServices launches the Mach-O executable natively
+        let _ = Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(&bundle_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+
+        // Register with LaunchServices & Spotlight so it's immediately searchable in Alt+Space
         let _ = Command::new(LSREGISTER_PATH)
             .arg("-f")
             .arg(&bundle_dir)
@@ -232,6 +260,17 @@ impl WineEngine {
     ) -> Result<PathBuf> {
         let app_name = sanitize_bundle_name(&entry.name);
         let bundle_dir = parent_dir.join(format!("{}.app", app_name));
+        self.create_launcher_bundle_at(bottle, entry, &bundle_dir, &entry.name, boot_crossover)
+    }
+
+    fn create_launcher_bundle_at(
+        &self,
+        bottle: &BottleInfo,
+        entry: &LauncherEntry,
+        bundle_dir: &Path,
+        display_name: &str,
+        boot_crossover: bool,
+    ) -> Result<PathBuf> {
         let contents_dir = bundle_dir.join("Contents");
         let macos_dir = contents_dir.join("MacOS");
         let resources_dir = contents_dir.join("Resources");
@@ -239,17 +278,28 @@ impl WineEngine {
         fs::create_dir_all(&macos_dir)?;
         fs::create_dir_all(&resources_dir)?;
 
-        // Write Info.plist
+        let target_key = if !entry.raw_path.is_empty() {
+            entry.raw_path.as_str()
+        } else if !entry.shortcut_path.is_empty() {
+            entry.shortcut_path.as_str()
+        } else {
+            entry.command.as_str()
+        };
+
+        // Write Info.plist with CXLauncher* metadata read natively by the cloned Mach-O binary
         let bundle_id = format!(
             "com.crossover-rs.launcher.{}.{}",
             sanitize_identifier(&bottle.name),
             sanitize_identifier(&entry.name)
         );
         let mut dict = plist::Dictionary::new();
-        dict.insert("CFBundleName".into(), plist::Value::String(entry.name.clone()));
+        dict.insert(
+            "CFBundleName".into(),
+            plist::Value::String(display_name.to_string()),
+        );
         dict.insert(
             "CFBundleDisplayName".into(),
-            plist::Value::String(entry.name.clone()),
+            plist::Value::String(display_name.to_string()),
         );
         dict.insert("CFBundleIdentifier".into(), plist::Value::String(bundle_id));
         dict.insert("CFBundleVersion".into(), plist::Value::String("1.0".into()));
@@ -274,6 +324,18 @@ impl WineEngine {
             plist::Value::String("13.0".into()),
         );
         dict.insert("NSHighResolutionCapable".into(), plist::Value::Boolean(true));
+        dict.insert(
+            "CXLauncherBottle".into(),
+            plist::Value::String(bottle.name.clone()),
+        );
+        dict.insert(
+            "CXLauncherEntry".into(),
+            plist::Value::String(target_key.to_string()),
+        );
+        dict.insert(
+            "CXLauncherBootCrossOver".into(),
+            plist::Value::Boolean(boot_crossover),
+        );
 
         let plist_path = contents_dir.join("Info.plist");
         plist::Value::Dictionary(dict)
@@ -320,15 +382,36 @@ impl WineEngine {
             }
         }
 
-        // Write executable launcher script
-        let script = self.generate_launcher_script(bottle, entry, boot_crossover);
+        // Install a genuine native Mach-O executable via APFS CoW clone of CrossOver.app's binary
+        // (macOS LaunchServices blocks unsigned `#!/bin/sh` scripts as CFBundleExecutable).
+        // Fall back to shell script only in unit tests where no CrossOver binary exists.
         let launcher_path = macos_dir.join("launcher");
-        fs::write(&launcher_path, script)
-            .with_context(|| format!("writing {}", launcher_path.display()))?;
+        let _ = fs::remove_file(&launcher_path);
+        let cloned_macho = if let Some(cx_bin) = find_crossover_rs_binary(&self.user.home) {
+            let cow_ok = Command::new("/bin/cp")
+                .args(["-c"])
+                .arg(&cx_bin)
+                .arg(&launcher_path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            cow_ok || fs::copy(&cx_bin, &launcher_path).is_ok()
+        } else {
+            false
+        };
+
+        if !cloned_macho {
+            let script = self.generate_launcher_script(bottle, entry, boot_crossover);
+            fs::write(&launcher_path, script)
+                .with_context(|| format!("writing {}", launcher_path.display()))?;
+        }
         fs::set_permissions(&launcher_path, fs::Permissions::from_mode(0o755))
             .with_context(|| format!("chmod +x {}", launcher_path.display()))?;
 
-        Ok(bundle_dir)
+        Ok(bundle_dir.to_path_buf())
     }
 
     fn generate_launcher_script(

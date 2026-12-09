@@ -2410,6 +2410,23 @@ impl CxAppDelegate {
     }
 }
 
+fn read_bundle_launcher_metadata() -> Option<(String, String, bool)> {
+    let exe = std::env::current_exe().ok()?;
+    let info_plist = exe.parent()?.parent()?.join("Info.plist");
+    if !info_plist.is_file() {
+        return None;
+    }
+    let val = plist::Value::from_file(&info_plist).ok()?;
+    let dict = val.as_dictionary()?;
+    let bottle = dict.get("CXLauncherBottle")?.as_string()?.to_string();
+    let entry = dict.get("CXLauncherEntry")?.as_string()?.to_string();
+    let boot_cx = dict
+        .get("CXLauncherBootCrossOver")
+        .and_then(|v| v.as_boolean())
+        .unwrap_or(true);
+    Some((bottle, entry, boot_cx))
+}
+
 fn run_standalone_launcher(bottle_name: &str, entry_key: &str, boot_crossover: bool) {
     let prefs = cx_core::AppPreferences::load();
     let Some(engine) = cx_engine::WineEngine::discover(&prefs) else {
@@ -2418,17 +2435,19 @@ fn run_standalone_launcher(bottle_name: &str, entry_key: &str, boot_crossover: b
     };
 
     if boot_crossover {
-        // Open CrossOver.app in the background (non-stealing focus) if running from a .app bundle
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(app_bundle) = exe.parent().and_then(|p| p.parent()).and_then(|p| p.parent())
-            {
-                if app_bundle.extension().and_then(|e| e.to_str()) == Some("app") {
-                    let _ = Command::new("/usr/bin/open")
-                        .arg("-g")
-                        .arg(app_bundle)
-                        .spawn();
-                }
-            }
+        // Open the main CrossOver.app in the background (never re-opening our own launcher bundle!)
+        let cx_app = cx_core::paths::home_dir()
+            .map(|h| h.join("Applications/CrossOver.app"))
+            .filter(|p| p.is_dir())
+            .or_else(|| {
+                let sys = PathBuf::from("/Applications/CrossOver.app");
+                sys.is_dir().then_some(sys)
+            });
+        if let Some(app_bundle) = cx_app {
+            let _ = Command::new("/usr/bin/open")
+                .arg("-g")
+                .arg(app_bundle)
+                .spawn();
         }
     }
 
@@ -2463,7 +2482,13 @@ fn main() {
         return;
     }
 
-    // Standalone per-app `.app` launcher mode:
+    // Standalone per-app `.app` launcher mode via bundle Info.plist (genuine Mach-O `.app`)
+    if let Some((bottle_name, entry_key, boot_crossover)) = read_bundle_launcher_metadata() {
+        run_standalone_launcher(&bottle_name, &entry_key, boot_crossover);
+        return;
+    }
+
+    // Standalone per-app `.app` launcher mode via CLI:
     //   CrossOver --run-launcher "<bottle>" "<entry_key>" [--boot-crossover]
     if let Some(pos) = args.iter().position(|a| a == "--run-launcher") {
         let bottle_name = args.get(pos + 1).cloned().unwrap_or_default();

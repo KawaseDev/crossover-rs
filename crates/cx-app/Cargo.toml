@@ -13,6 +13,7 @@ cx-engine.workspace = true
 cx-catalog.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
+plist.workspace = true
 objc2.workspace = true
 objc2-foundation = { version = "0.3.2", features = [
     "NSArray",

@@ -2,9 +2,10 @@ use anyhow::{Context, Result};
 use cx_core::{BottleInfo, LauncherEntry};
 use image::{Rgba, RgbaImage, imageops::FilterType};
 use std::fs::{self, File};
-use std::io::BufWriter;
+use std::io::{BufWriter, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use crate::runtime::WineEngine;
 
@@ -14,7 +15,166 @@ const EDGE_OPACITY_MASK_THRESHOLD: f32 = 0.35;
 /// Standard macOS Big Sur+ icon inset margin (`100 / 1024 ≈ 9.77%`, matching CrossOver's `LauncherIconUtils`).
 const ROUNDRECT_INSET_FRACTION: f32 = 100.0 / 1024.0;
 
+const LSREGISTER_PATH: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+
 impl WineEngine {
+    /// Path to the standalone macOS `.app` launcher for a specific bottle entry:
+    /// `~/Applications/CrossOver/<Bottle>/<App>.app`.
+    pub fn launcher_bundle_path(&self, bottle_name: &str, entry_name: &str) -> PathBuf {
+        self.user
+            .programs_dir
+            .join(sanitize_bundle_name(bottle_name))
+            .join(format!("{}.app", sanitize_bundle_name(entry_name)))
+    }
+
+    /// Whether a standalone `.app` launcher bundle currently exists for this app.
+    pub fn has_app_launcher(&self, bottle_name: &str, entry_name: &str) -> bool {
+        self.launcher_bundle_path(bottle_name, entry_name).is_dir()
+    }
+
+    /// Create (or refresh) a standalone macOS `.app` launcher bundle for a single app
+    /// and register it with LaunchServices + Spotlight so it appears in Alt+Space.
+    pub fn create_app_launcher(
+        &self,
+        bottle: &BottleInfo,
+        entry: &LauncherEntry,
+        boot_crossover: bool,
+    ) -> Result<PathBuf> {
+        let bottle_folder = self
+            .user
+            .programs_dir
+            .join(sanitize_bundle_name(&bottle.name));
+        fs::create_dir_all(&bottle_folder).with_context(|| {
+            format!("creating launcher folder {}", bottle_folder.display())
+        })?;
+
+        let bundle_dir =
+            self.create_launcher_bundle_opts(bottle, entry, &bottle_folder, boot_crossover)?;
+
+        // Register with LaunchServices & Spotlight so it's immediately searchable
+        let _ = Command::new(LSREGISTER_PATH)
+            .arg("-f")
+            .arg(&bundle_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let _ = Command::new("/usr/bin/mdimport")
+            .arg(&bundle_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+
+        Ok(bundle_dir)
+    }
+
+    /// Remove a single app's standalone `.app` launcher (also unpinning it from the Dock
+    /// and unregistering from LaunchServices).
+    pub fn remove_app_launcher(&self, bottle_name: &str, entry_name: &str) -> Result<()> {
+        let bundle_dir = self.launcher_bundle_path(bottle_name, entry_name);
+        if Self::is_app_in_dock(&bundle_dir) {
+            let _ = Self::remove_app_from_dock(&bundle_dir);
+        }
+        if bundle_dir.exists() {
+            let _ = Command::new(LSREGISTER_PATH)
+                .arg("-u")
+                .arg(&bundle_dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            fs::remove_dir_all(&bundle_dir)
+                .with_context(|| format!("removing {}", bundle_dir.display()))?;
+        }
+        // Clean up bottle subfolder if now empty
+        if let Some(parent) = bundle_dir.parent() {
+            if let Ok(mut rd) = fs::read_dir(parent) {
+                if rd.next().is_none() {
+                    let _ = fs::remove_dir(parent);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Check whether the given `.app` bundle path is currently pinned in the macOS Dock.
+    pub fn is_app_in_dock(bundle_path: &Path) -> bool {
+        let Some(dock_plist) = dock_plist_path() else {
+            return false;
+        };
+        let Ok(val) = plist::Value::from_file(&dock_plist) else {
+            return false;
+        };
+        dock_plist_contains_path(&val, bundle_path)
+    }
+
+    /// Ensure the standalone `.app` launcher exists and pin it to the macOS Dock.
+    pub fn pin_app_to_dock(
+        &self,
+        bottle: &BottleInfo,
+        entry: &LauncherEntry,
+        boot_crossover: bool,
+    ) -> Result<PathBuf> {
+        let bundle_dir = self.create_app_launcher(bottle, entry, boot_crossover)?;
+        if Self::is_app_in_dock(&bundle_dir) {
+            return Ok(bundle_dir);
+        }
+
+        let path_str = bundle_dir.to_string_lossy();
+        let escaped = xml_escape(&path_str);
+        let tile_xml = format!(
+            "<dict><key>tile-data</key><dict><key>file-data</key><dict><key>_CFURLString</key><string>{}</string><key>_CFURLStringType</key><integer>0</integer></dict></dict></dict>",
+            escaped
+        );
+
+        let status = Command::new("/usr/bin/defaults")
+            .args(["write", "com.apple.dock", "persistent-apps", "-array-add", &tile_xml])
+            .status()
+            .context("running defaults write com.apple.dock")?;
+        if !status.success() {
+            return Err(anyhow::anyhow!("defaults write com.apple.dock failed"));
+        }
+
+        restart_dock();
+        Ok(bundle_dir)
+    }
+
+    /// Remove a pinned `.app` bundle from the macOS Dock (`com.apple.dock` `persistent-apps`).
+    pub fn remove_app_from_dock(bundle_path: &Path) -> Result<()> {
+        let Some(dock_plist) = dock_plist_path() else {
+            return Ok(());
+        };
+        let Ok(mut val) = plist::Value::from_file(&dock_plist) else {
+            return Ok(());
+        };
+        if !remove_path_from_dock_plist(&mut val, bundle_path) {
+            return Ok(());
+        }
+
+        let mut buf = Vec::new();
+        val.to_writer_binary(&mut buf)
+            .context("serializing updated com.apple.dock plist")?;
+
+        let mut child = Command::new("/usr/bin/defaults")
+            .args(["import", "com.apple.dock", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("spawning defaults import com.apple.dock")?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(&buf)?;
+        }
+        let status = child.wait()?;
+        if !status.success() {
+            return Err(anyhow::anyhow!("defaults import com.apple.dock failed"));
+        }
+
+        restart_dock();
+        Ok(())
+    }
+
     /// Clean and regenerate `~/Applications/CrossOver/<Bottle>/<App>.app` macOS launcher bundles.
     pub fn rebuild_programs_folder(&self, bottles: &[BottleInfo]) -> Result<usize> {
         fs::create_dir_all(&self.user.programs_dir).with_context(|| {
@@ -48,7 +208,14 @@ impl WineEngine {
             fs::create_dir_all(&bottle_folder)?;
 
             for launcher in &bottle.launchers {
-                self.create_launcher_bundle(bottle, launcher, &bottle_folder)?;
+                let bundle = self.create_launcher_bundle_opts(bottle, launcher, &bottle_folder, true)?;
+                let _ = Command::new(LSREGISTER_PATH)
+                    .arg("-f")
+                    .arg(&bundle)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
                 created_count += 1;
             }
         }
@@ -56,12 +223,13 @@ impl WineEngine {
         Ok(created_count)
     }
 
-    fn create_launcher_bundle(
+    fn create_launcher_bundle_opts(
         &self,
         bottle: &BottleInfo,
         entry: &LauncherEntry,
         parent_dir: &Path,
-    ) -> Result<()> {
+        boot_crossover: bool,
+    ) -> Result<PathBuf> {
         let app_name = sanitize_bundle_name(&entry.name);
         let bundle_dir = parent_dir.join(format!("{}.app", app_name));
         let contents_dir = bundle_dir.join("Contents");
@@ -113,16 +281,17 @@ impl WineEngine {
             .with_context(|| format!("writing {}", plist_path.display()))?;
 
         // Build AppIcon.icns if an icon is available, using CrossOver's roundrect mask when present
+        let icns_dest = resources_dir.join("AppIcon.icns");
+        let mut wrote_icon = false;
         if let Some(ref icon_src) = entry.icon_path {
             if icon_src.is_file() {
-                let icns_dest = resources_dir.join("AppIcon.icns");
                 if icon_src
                     .extension()
                     .and_then(|e| e.to_str())
                     .map(|e| e.eq_ignore_ascii_case("icns"))
                     .unwrap_or(false)
                 {
-                    let _ = fs::copy(icon_src, &icns_dest);
+                    wrote_icon = fs::copy(icon_src, &icns_dest).is_ok();
                 } else {
                     let mask_path = self
                         .engine
@@ -130,31 +299,77 @@ impl WineEngine {
                         .as_ref()
                         .map(|r| r.join("app-icon-roundrect-mask.png"))
                         .filter(|p| p.is_file());
-                    let _ = build_icns_from_image_with_mask(
+                    wrote_icon = build_icns_from_image_with_mask(
                         icon_src,
                         &icns_dest,
                         mask_path.as_deref(),
-                    );
+                    )
+                    .is_ok();
                 }
+            }
+        }
+        if !wrote_icon {
+            if let Some(fallback) = self
+                .engine
+                .app_resources
+                .as_ref()
+                .map(|r| r.join("exeIcon.icns"))
+                .filter(|p| p.is_file())
+            {
+                let _ = fs::copy(fallback, &icns_dest);
             }
         }
 
         // Write executable launcher script
-        let script = self.generate_launcher_script(bottle, entry);
+        let script = self.generate_launcher_script(bottle, entry, boot_crossover);
         let launcher_path = macos_dir.join("launcher");
         fs::write(&launcher_path, script)
             .with_context(|| format!("writing {}", launcher_path.display()))?;
         fs::set_permissions(&launcher_path, fs::Permissions::from_mode(0o755))
             .with_context(|| format!("chmod +x {}", launcher_path.display()))?;
 
-        Ok(())
+        Ok(bundle_dir)
     }
 
-    fn generate_launcher_script(&self, bottle: &BottleInfo, entry: &LauncherEntry) -> String {
+    fn generate_launcher_script(
+        &self,
+        bottle: &BottleInfo,
+        entry: &LauncherEntry,
+        boot_crossover: bool,
+    ) -> String {
+        let mut script = String::from("#!/bin/sh\nset -e\n");
+
+        // Prefer delegating to our Rust CrossOver binary so the launcher always picks up
+        // the bottle's LIVE cxbottle.conf settings (D3DMetal, MSync, DLSS, MTL_HUD_ENABLED, etc.)
+        // and optionally boots CrossOver in the background.
+        let target_key = if !entry.raw_path.is_empty() {
+            entry.raw_path.as_str()
+        } else if !entry.shortcut_path.is_empty() {
+            entry.shortcut_path.as_str()
+        } else {
+            entry.command.as_str()
+        };
+        let cx_bin = find_crossover_rs_binary(&self.user.home);
+        if let Some(bin) = cx_bin {
+            let boot_flag = if boot_crossover {
+                " --boot-crossover"
+            } else {
+                ""
+            };
+            script.push_str(&format!(
+                "if [ -x {} ]; then\n  exec {} --run-launcher {} {}{} \"$@\"\nfi\n",
+                sh_quote(&bin.to_string_lossy()),
+                sh_quote(&bin.to_string_lossy()),
+                sh_quote(&bottle.name),
+                sh_quote(target_key),
+                boot_flag
+            ));
+        }
+
+        // Fallback: direct wineloader invocation if CrossOver.app was moved
         let env_map =
             self.build_wine_env(&bottle.name, &bottle.path, !bottle.is_32bit, &[], None);
 
-        let mut script = String::from("#!/bin/sh\nset -e\n");
         let export_keys = [
             "CX_ROOT",
             "CX_HOME",
@@ -175,6 +390,7 @@ impl WineEngine {
             "CX_LIBVULKAN",
             "D3DM_ENABLE_METALFX",
             "DXMT_ENABLE_NVEXT",
+            "MTL_HUD_ENABLED",
             "WINEMSYNC",
             "IS_PREVIEW",
         ];
@@ -221,6 +437,116 @@ impl WineEngine {
         script.push_str(&format!("exec {} {}{} \"$@\"\n", wineloader, winewrapper, args_part));
         script
     }
+}
+
+fn find_crossover_rs_binary(home: &Path) -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        if exe
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n == "CrossOver")
+            .unwrap_or(false)
+            && exe.is_file()
+        {
+            return Some(exe);
+        }
+    }
+    let user_app = home.join("Applications/CrossOver.app/Contents/MacOS/CrossOver");
+    if user_app.is_file() {
+        return Some(user_app);
+    }
+    let sys_app = PathBuf::from("/Applications/CrossOver.app/Contents/MacOS/CrossOver");
+    if sys_app.is_file() {
+        return Some(sys_app);
+    }
+    None
+}
+
+fn dock_plist_path() -> Option<PathBuf> {
+    cx_core::paths::home_dir().map(|h| h.join("Library/Preferences/com.apple.dock.plist"))
+}
+
+fn restart_dock() {
+    let _ = Command::new("/usr/bin/killall")
+        .arg("Dock")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+fn normalize_dock_url(raw: &str) -> String {
+    let stripped = raw.strip_prefix("file://").unwrap_or(raw);
+    let decoded = percent_decode(stripped);
+    decoded.trim_end_matches('/').to_string()
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(b) = u8::from_str_radix(hex, 16) {
+                    out.push(b);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn dock_entry_matches(item: &plist::Value, target: &Path) -> bool {
+    let target_norm = target
+        .to_string_lossy()
+        .trim_end_matches('/')
+        .to_string();
+    let Some(url_str) = item
+        .as_dictionary()
+        .and_then(|d| d.get("tile-data"))
+        .and_then(|v| v.as_dictionary())
+        .and_then(|td| td.get("file-data"))
+        .and_then(|v| v.as_dictionary())
+        .and_then(|fd| fd.get("_CFURLString"))
+        .and_then(|v| v.as_string())
+    else {
+        return false;
+    };
+    normalize_dock_url(url_str) == target_norm
+}
+
+fn dock_plist_contains_path(val: &plist::Value, target: &Path) -> bool {
+    val.as_dictionary()
+        .and_then(|d| d.get("persistent-apps"))
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().any(|item| dock_entry_matches(item, target)))
+        .unwrap_or(false)
+}
+
+fn remove_path_from_dock_plist(val: &mut plist::Value, target: &Path) -> bool {
+    let Some(arr) = val
+        .as_dictionary_mut()
+        .and_then(|d| d.get_mut("persistent-apps"))
+        .and_then(|v| v.as_array_mut())
+    else {
+        return false;
+    };
+    let before = arr.len();
+    arr.retain(|item| !dock_entry_matches(item, target));
+    arr.len() != before
 }
 
 /// Compute the fraction (`0.0..=1.0`) of non-transparent pixels along the 1px outer border
@@ -603,5 +929,31 @@ mod tests {
         assert_eq!(with_file_mask.get_pixel(32, 32)[3], 255);
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn dock_plist_matching_and_removal_handles_encoded_paths() {
+        let mut fd = plist::Dictionary::new();
+        fd.insert(
+            "_CFURLString".into(),
+            plist::Value::String(
+                "file:///Users/kawase/Applications/CrossOver/Steam/My%20Game.app/".into(),
+            ),
+        );
+        let mut td = plist::Dictionary::new();
+        td.insert("file-data".into(), plist::Value::Dictionary(fd));
+        let mut item = plist::Dictionary::new();
+        item.insert("tile-data".into(), plist::Value::Dictionary(td));
+        let mut root = plist::Dictionary::new();
+        root.insert(
+            "persistent-apps".into(),
+            plist::Value::Array(vec![plist::Value::Dictionary(item)]),
+        );
+        let mut val = plist::Value::Dictionary(root);
+
+        let target = PathBuf::from("/Users/kawase/Applications/CrossOver/Steam/My Game.app");
+        assert!(dock_plist_contains_path(&val, &target));
+        assert!(remove_path_from_dock_plist(&mut val, &target));
+        assert!(!dock_plist_contains_path(&val, &target));
     }
 }

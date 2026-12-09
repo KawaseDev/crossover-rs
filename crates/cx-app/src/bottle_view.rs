@@ -639,6 +639,7 @@ impl BottleView {
             let bname = bottle.name.clone();
             let e = entry.clone();
             let is_hidden = state.prefs.is_launcher_hidden(&entry.id);
+            let engine_opt = state.make_engine();
             tile.set_context_menu_builder(move |mtm, menu_bag| {
                 let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &ns_str(""));
 
@@ -667,6 +668,80 @@ impl BottleView {
                     }
                 });
                 menu.addItem(&run_opts_item);
+
+                menu.addItem(&NSMenuItem::separatorItem(mtm));
+
+                let has_entry = engine_opt
+                    .as_ref()
+                    .map(|eng| eng.has_app_launcher(&bname, &e.name))
+                    .unwrap_or(false);
+                let in_dock = engine_opt
+                    .as_ref()
+                    .map(|eng| {
+                        let p = eng.launcher_bundle_path(&bname, &e.name);
+                        cx_engine::WineEngine::is_app_in_dock(&p)
+                    })
+                    .unwrap_or(false);
+
+                let app_entry_item = make_menu_item(
+                    mtm,
+                    "App Entry (Spotlight / Applications)",
+                    menu_bag,
+                    {
+                        let d = d.clone();
+                        let b = bname.clone();
+                        let e = e.clone();
+                        let next = !has_entry;
+                        move || {
+                            d(UiAction::ToggleAppLauncher {
+                                bottle: b.clone(),
+                                entry: e.clone(),
+                                enabled: next,
+                            });
+                        }
+                    },
+                );
+                app_entry_item.setState(if has_entry {
+                    NSControlStateValueOn
+                } else {
+                    NSControlStateValueOff
+                });
+                menu.addItem(&app_entry_item);
+
+                let dock_item = make_menu_item(mtm, "Keep in Dock", menu_bag, {
+                    let d = d.clone();
+                    let b = bname.clone();
+                    let e = e.clone();
+                    let next = !in_dock;
+                    move || {
+                        d(UiAction::ToggleAppInDock {
+                            bottle: b.clone(),
+                            entry: e.clone(),
+                            enabled: next,
+                        });
+                    }
+                });
+                dock_item.setState(if in_dock {
+                    NSControlStateValueOn
+                } else {
+                    NSControlStateValueOff
+                });
+                menu.addItem(&dock_item);
+
+                if has_entry {
+                    let reveal_item = make_menu_item(mtm, "Show App Entry in Finder", menu_bag, {
+                        let d = d.clone();
+                        let b = bname.clone();
+                        let e = e.clone();
+                        move || {
+                            d(UiAction::RevealAppLauncher {
+                                bottle: b.clone(),
+                                entry: e.clone(),
+                            });
+                        }
+                    });
+                    menu.addItem(&reveal_item);
+                }
 
                 menu.addItem(&NSMenuItem::separatorItem(mtm));
 

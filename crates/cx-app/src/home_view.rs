@@ -5,9 +5,9 @@ use cx_core::{EnginePaths, LauncherEntry};
 use objc2::rc::Retained;
 use objc2::MainThreadOnly;
 use objc2_app_kit::{
-    NSImageScaling, NSImageView, NSLayoutAttribute, NSLayoutConstraint,
-    NSLayoutConstraintOrientation, NSLineBreakMode, NSMenu, NSMenuItem, NSScrollView,
-    NSTextAlignment, NSTextField, NSView,
+    NSControlStateValueOff, NSControlStateValueOn, NSImageScaling, NSImageView, NSLayoutAttribute,
+    NSLayoutConstraint, NSLayoutConstraintOrientation, NSLineBreakMode, NSMenu, NSMenuItem,
+    NSScrollView, NSTextAlignment, NSTextField, NSView,
 };
 use objc2_foundation::{MainThreadMarker, NSArray, NSPoint, NSRect, NSSize};
 
@@ -474,6 +474,83 @@ fn build_launcher_context_menu(
                 });
             },
         ));
+    }
+
+    menu.addItem(&NSMenuItem::separatorItem(mtm));
+
+    // Per-app macOS .app launcher & Dock toggles (live state from disk / com.apple.dock)
+    {
+        let prefs = cx_core::AppPreferences::load();
+        let engine_opt = cx_engine::WineEngine::discover(&prefs);
+        let has_entry = engine_opt
+            .as_ref()
+            .map(|eng| eng.has_app_launcher(&entry.bottle_name, &entry.name))
+            .unwrap_or(false);
+        let in_dock = engine_opt
+            .as_ref()
+            .map(|eng| {
+                let p = eng.launcher_bundle_path(&entry.bottle_name, &entry.name);
+                cx_engine::WineEngine::is_app_in_dock(&p)
+            })
+            .unwrap_or(false);
+
+        let b = entry.bottle_name.clone();
+        let e = entry.clone();
+        let d = Rc::clone(dispatch);
+        let next = !has_entry;
+        let app_entry_item = make_context_menu_item(
+            mtm,
+            "App Entry (Spotlight / Applications)",
+            menu_bag,
+            move || {
+                d(UiAction::ToggleAppLauncher {
+                    bottle: b.clone(),
+                    entry: e.clone(),
+                    enabled: next,
+                });
+            },
+        );
+        app_entry_item.setState(if has_entry {
+            NSControlStateValueOn
+        } else {
+            NSControlStateValueOff
+        });
+        menu.addItem(&app_entry_item);
+
+        let b2 = entry.bottle_name.clone();
+        let e2 = entry.clone();
+        let d2 = Rc::clone(dispatch);
+        let next_dock = !in_dock;
+        let dock_item = make_context_menu_item(mtm, "Keep in Dock", menu_bag, move || {
+            d2(UiAction::ToggleAppInDock {
+                bottle: b2.clone(),
+                entry: e2.clone(),
+                enabled: next_dock,
+            });
+        });
+        dock_item.setState(if in_dock {
+            NSControlStateValueOn
+        } else {
+            NSControlStateValueOff
+        });
+        menu.addItem(&dock_item);
+
+        if has_entry {
+            let b3 = entry.bottle_name.clone();
+            let e3 = entry.clone();
+            let d3 = Rc::clone(dispatch);
+            menu.addItem(&make_context_menu_item(
+                mtm,
+                "Show App Entry in Finder",
+                menu_bag,
+                move || {
+                    d3(UiAction::RevealAppLauncher {
+                        bottle: b3.clone(),
+                        entry: e3.clone(),
+                    });
+                },
+            ));
+        }
     }
 
     menu.addItem(&NSMenuItem::separatorItem(mtm));

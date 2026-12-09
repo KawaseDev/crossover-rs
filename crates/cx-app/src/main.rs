@@ -1232,6 +1232,78 @@ impl AppController {
                 }
                 self.sync_all_ui(false);
             }
+            UiAction::ToggleAppLauncher {
+                bottle,
+                entry,
+                enabled,
+            } => {
+                let Some((engine, tx)) = self.engine_and_tx() else { return };
+                let Some(b) = self.state.borrow().bottle_by_name(&bottle).cloned() else {
+                    return;
+                };
+                std::thread::spawn(move || {
+                    let res = if enabled {
+                        engine
+                            .create_app_launcher(&b, &entry, true)
+                            .map(|p| {
+                                format!(
+                                    "Created app entry for '{}' at {}. It is now searchable in Spotlight / Alt+Space.",
+                                    entry.name,
+                                    p.display()
+                                )
+                            })
+                            .map_err(|e| format!("{:#}", e))
+                    } else {
+                        engine
+                            .remove_app_launcher(&b.name, &entry.name)
+                            .map(|_| format!("Removed app entry for '{}'.", entry.name))
+                            .map_err(|e| format!("{:#}", e))
+                    };
+                    let _ = tx.send(BackgroundEvent::BottleOperationDone {
+                        title: "App Entry".into(),
+                        result: res,
+                        select_bottle: None,
+                    });
+                });
+            }
+            UiAction::ToggleAppInDock {
+                bottle,
+                entry,
+                enabled,
+            } => {
+                let Some((engine, tx)) = self.engine_and_tx() else { return };
+                let Some(b) = self.state.borrow().bottle_by_name(&bottle).cloned() else {
+                    return;
+                };
+                std::thread::spawn(move || {
+                    let res = if enabled {
+                        engine
+                            .pin_app_to_dock(&b, &entry, true)
+                            .map(|_| String::new())
+                            .map_err(|e| format!("{:#}", e))
+                    } else {
+                        let p = engine.launcher_bundle_path(&b.name, &entry.name);
+                        cx_engine::WineEngine::remove_app_from_dock(&p)
+                            .map(|_| String::new())
+                            .map_err(|e| format!("{:#}", e))
+                    };
+                    if let Err(e) = res {
+                        let _ = tx.send(BackgroundEvent::Toast {
+                            title: "Dock Update Failed".into(),
+                            message: e,
+                            is_error: true,
+                        });
+                    }
+                });
+            }
+            UiAction::RevealAppLauncher { bottle, entry } => {
+                if let Some(engine) = self.state.borrow().make_engine() {
+                    let p = engine.launcher_bundle_path(&bottle, &entry.name);
+                    if p.exists() {
+                        let _ = Command::new("open").arg("-R").arg(&p).spawn();
+                    }
+                }
+            }
             UiAction::UninstallSoftware { bottle, software } => {
                 let Some((engine, tx)) = self.engine_and_tx() else { return };
                 let Some(b) = self.state.borrow().bottle_by_name(&bottle).cloned() else {
@@ -2338,10 +2410,66 @@ impl CxAppDelegate {
     }
 }
 
+fn run_standalone_launcher(bottle_name: &str, entry_key: &str, boot_crossover: bool) {
+    let prefs = cx_core::AppPreferences::load();
+    let Some(engine) = cx_engine::WineEngine::discover(&prefs) else {
+        eprintln!("CrossOver Rust: Wine engine not found");
+        return;
+    };
+
+    if boot_crossover {
+        // Open CrossOver.app in the background (non-stealing focus) if running from a .app bundle
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(app_bundle) = exe.parent().and_then(|p| p.parent()).and_then(|p| p.parent())
+            {
+                if app_bundle.extension().and_then(|e| e.to_str()) == Some("app") {
+                    let _ = Command::new("/usr/bin/open")
+                        .arg("-g")
+                        .arg(app_bundle)
+                        .spawn();
+                }
+            }
+        }
+    }
+
+    let bottles = engine.list_bottles(&prefs);
+    let Some(bottle) = bottles.iter().find(|b| b.name == bottle_name) else {
+        eprintln!("CrossOver Rust: bottle '{}' not found", bottle_name);
+        return;
+    };
+
+    if let Some(entry) = bottle.launchers.iter().find(|l| {
+        l.raw_path == entry_key
+            || l.shortcut_path == entry_key
+            || l.command == entry_key
+            || l.name.eq_ignore_ascii_case(entry_key)
+    }) {
+        let _ = engine.launch_entry(bottle, entry, None);
+    } else if !entry_key.is_empty() {
+        let opts = RunOptions {
+            bottle: bottle.name.clone(),
+            command: entry_key.to_string(),
+            use_start: entry_key.to_lowercase().ends_with(".lnk"),
+            ..Default::default()
+        };
+        let _ = engine.run_command(bottle, &opts, false);
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("CrossOver Rust 26.3.0");
+        return;
+    }
+
+    // Standalone per-app `.app` launcher mode:
+    //   CrossOver --run-launcher "<bottle>" "<entry_key>" [--boot-crossover]
+    if let Some(pos) = args.iter().position(|a| a == "--run-launcher") {
+        let bottle_name = args.get(pos + 1).cloned().unwrap_or_default();
+        let entry_key = args.get(pos + 2).cloned().unwrap_or_default();
+        let boot_crossover = args.iter().any(|a| a == "--boot-crossover");
+        run_standalone_launcher(&bottle_name, &entry_key, boot_crossover);
         return;
     }
 

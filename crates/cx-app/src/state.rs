@@ -229,6 +229,20 @@ pub enum UiAction {
         panel: ControlPanelEntry,
     },
     ToggleLauncherHidden(String),
+    ToggleAppLauncher {
+        bottle: String,
+        entry: LauncherEntry,
+        enabled: bool,
+    },
+    ToggleAppInDock {
+        bottle: String,
+        entry: LauncherEntry,
+        enabled: bool,
+    },
+    RevealAppLauncher {
+        bottle: String,
+        entry: LauncherEntry,
+    },
     UninstallSoftware {
         bottle: String,
         software: InstalledSoftware,

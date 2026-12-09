@@ -2428,6 +2428,14 @@ fn read_bundle_launcher_metadata() -> Option<(String, String, bool)> {
 }
 
 fn run_standalone_launcher(bottle_name: &str, entry_key: &str, boot_crossover: bool) {
+    // Handshake with WindowServer/LaunchServices immediately so macOS Dock stops bouncing
+    // and never displays "Running in Background" after we exit.
+    if let Some(mtm) = MainThreadMarker::new() {
+        let app = NSApplication::sharedApplication(mtm);
+        app.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
+        app.finishLaunching();
+    }
+
     let prefs = cx_core::AppPreferences::load();
     let Some(engine) = cx_engine::WineEngine::discover(&prefs) else {
         eprintln!("CrossOver Rust: Wine engine not found");

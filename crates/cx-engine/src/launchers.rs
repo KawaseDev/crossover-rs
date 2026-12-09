@@ -324,6 +324,7 @@ impl WineEngine {
             plist::Value::String("13.0".into()),
         );
         dict.insert("NSHighResolutionCapable".into(), plist::Value::Boolean(true));
+        dict.insert("LSUIElement".into(), plist::Value::Boolean(true));
         dict.insert(
             "CXLauncherBottle".into(),
             plist::Value::String(bottle.name.clone()),

@@ -2,9 +2,21 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-APP_NAME="CrossOver Rust.app"
-APP_DIR="$ROOT_DIR/target/release/$APP_NAME"
+DIST_MODE=false
+if [[ "${1:-}" == "--dist" ]]; then
+  DIST_MODE=true
+fi
+
+VERSION="$(awk -F'"' '/^version *=/{print $2; exit}' "$ROOT_DIR/Cargo.toml")"
 BIN_SRC="$ROOT_DIR/target/release/CrossOver"
+
+if [[ "$DIST_MODE" == true ]]; then
+  APP_NAME="CrossOver.app"
+  APP_DIR="$ROOT_DIR/target/release/dist/$APP_NAME"
+else
+  APP_NAME="CrossOver Rust.app"
+  APP_DIR="$ROOT_DIR/target/release/$APP_NAME"
+fi
 
 if [[ ! -f "$BIN_SRC" ]]; then
   echo "Building release binary..."
@@ -17,19 +29,21 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$BIN_SRC" "$APP_DIR/Contents/MacOS/CrossOver"
 chmod +x "$APP_DIR/Contents/MacOS/CrossOver"
 
-# Reuse icon assets if installed CrossOver.app exists
-for candidate in "$HOME/Applications/CrossOver.app/Contents/Resources" "/Applications/CrossOver.app/Contents/Resources"; do
-  if [[ -d "$candidate" ]]; then
-    for icon in Assets.car CrossOver.icns c4pIcon.icns cxarchive.icns exeIcon.icns genericDocumentIcon.icns lnkIcon.icns tieIcon.icns app-icon-roundrect-mask.png; do
-      if [[ -f "$candidate/$icon" ]]; then
-        cp "$candidate/$icon" "$APP_DIR/Contents/Resources/$icon"
-      fi
-    done
-    break
-  fi
-done
+# For local personal installs only (never in --dist release zips), reuse local icon assets if present
+if [[ "$DIST_MODE" == false ]]; then
+  for candidate in "$HOME/Applications/CrossOver.app/Contents/Resources" "/Applications/CrossOver.app/Contents/Resources"; do
+    if [[ -d "$candidate" ]]; then
+      for icon in Assets.car CrossOver.icns c4pIcon.icns cxarchive.icns exeIcon.icns genericDocumentIcon.icns lnkIcon.icns tieIcon.icns app-icon-roundrect-mask.png; do
+        if [[ -f "$candidate/$icon" ]]; then
+          cp "$candidate/$icon" "$APP_DIR/Contents/Resources/$icon"
+        fi
+      done
+      break
+    fi
+  done
+fi
 
-cat > "$APP_DIR/Contents/Info.plist" <<'EOF'
+cat > "$APP_DIR/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -53,9 +67,9 @@ cat > "$APP_DIR/Contents/Info.plist" <<'EOF'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>26.3</string>
+  <string>${VERSION%.*}</string>
   <key>CFBundleVersion</key>
-  <string>26.3.0</string>
+  <string>${VERSION}</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
   <key>NSHighResolutionCapable</key>
@@ -138,3 +152,10 @@ EOF
 
 codesign --force --deep --sign - "$APP_DIR" 2>/dev/null || true
 echo "Bundled: $APP_DIR"
+
+if [[ "$DIST_MODE" == true ]]; then
+  ZIP_PATH="$ROOT_DIR/target/release/CrossOver-RS-v${VERSION}-macos-arm64.zip"
+  rm -f "$ZIP_PATH"
+  (cd "$ROOT_DIR/target/release/dist" && ditto -c -k --sequesterRsrc --keepParent "$APP_NAME" "$ZIP_PATH")
+  echo "Release archive: $ZIP_PATH"
+fi

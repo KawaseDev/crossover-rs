@@ -374,7 +374,18 @@ pub fn parse_optiscaler_release_json(json_str: &str) -> Result<OptiScalerRelease
                 l.ends_with(".7z") || l.ends_with(".zip")
             })
         })
-        .ok_or_else(|| anyhow!("No .7z/.zip archive found in OptiScaler release {}", gh.tag_name))?;
+        .ok_or_else(|| {
+            if gh.tag_name.eq_ignore_ascii_case("nightly") {
+                anyhow!(
+                    "The optiscaler/OptiScaler 'nightly' release currently has no downloadable archive attached on GitHub — use Download Stable instead."
+                )
+            } else {
+                anyhow!(
+                    "No .7z/.zip archive found in OptiScaler release {}",
+                    gh.tag_name
+                )
+            }
+        })?;
 
     Ok(OptiScalerRelease {
         tag_name: gh.tag_name.clone(),

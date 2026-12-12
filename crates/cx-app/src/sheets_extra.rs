@@ -1942,7 +1942,7 @@ impl ExtraSheets {
         dispatch: &ActionDispatcher,
     ) {
         let title = format!("FSR 4.1 & OptiScaler — {}", bottle.name);
-        let window = make_dialog_window(mtm, &title, 610.0, 625.0);
+        let window = make_dialog_window(mtm, &title, 610.0, 670.0);
         let bag = RetainBag::new();
         let content = window.contentView().expect("dialog window has contentView");
 
@@ -1995,24 +1995,10 @@ impl ExtraSheets {
         stretch_to_parent(&rt_status, &root);
 
         let dl_row = make_horizontal_stack(mtm, 8.0);
-        let d_stable = dispatch.clone();
-        let bname_stable = bottle.name.clone();
-        let stable_btn = make_push_button(mtm, "Download Stable (v0.9.5)", &bag, move || {
-            d_stable(UiAction::DownloadOptiScaler {
-                bottle: bname_stable.clone(),
-                nightly: false,
-            });
-        });
+        let stable_btn = make_push_button(mtm, "Download Stable (v0.9.5)", &bag, || {});
         dl_row.addArrangedSubview(&stable_btn);
 
-        let d_nightly = dispatch.clone();
-        let bname_nightly = bottle.name.clone();
-        let nightly_btn = make_push_button(mtm, "Download Nightly (Opti v10)", &bag, move || {
-            d_nightly(UiAction::DownloadOptiScaler {
-                bottle: bname_nightly.clone(),
-                nightly: true,
-            });
-        });
+        let nightly_btn = make_push_button(mtm, "Download Nightly (Opti v10)", &bag, || {});
         dl_row.addArrangedSubview(&nightly_btn);
 
         let cache_dir = state.user_paths.optiscaler_dir();
@@ -2024,6 +2010,37 @@ impl ExtraSheets {
         dl_row.addArrangedSubview(&make_flexible_spacer(mtm));
         root.addArrangedSubview(&dl_row);
         stretch_to_parent(&dl_row, &root);
+
+        // Live download / extraction / injection progress bar
+        let progress_col = make_vertical_stack(mtm, 4.0);
+        let progress_bar = NSProgressIndicator::initWithFrame(
+            NSProgressIndicator::alloc(mtm),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(560.0, 12.0)),
+        );
+        progress_bar.setStyle(NSProgressIndicatorStyle::Bar);
+        progress_bar.setIndeterminate(false);
+        progress_bar.setMinValue(0.0);
+        progress_bar.setMaxValue(100.0);
+        progress_bar.setDoubleValue(0.0);
+        progress_bar.setDisplayedWhenStopped(true);
+        progress_bar.setTranslatesAutoresizingMaskIntoConstraints(false);
+        set_fixed_height(&progress_bar, 12.0);
+        progress_col.addArrangedSubview(&progress_bar);
+        stretch_to_parent(&progress_bar, &progress_col);
+
+        let progress_label = make_label(
+            mtm,
+            "Ready.",
+            11.0,
+            weight_regular(),
+            &color_secondary_label(),
+        );
+        progress_label.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
+        progress_col.addArrangedSubview(&progress_label);
+        stretch_to_parent(&progress_label, &progress_col);
+        progress_col.setHidden(true);
+        root.addArrangedSubview(&progress_col);
+        stretch_to_parent(&progress_col, &root);
 
         let sep1 = make_separator(mtm);
         root.addArrangedSubview(&sep1);
@@ -2333,46 +2350,310 @@ impl ExtraSheets {
 
         footer.addArrangedSubview(&make_flexible_spacer(mtm));
 
+        let active_timer: Rc<RefCell<Option<Retained<NSTimer>>>> = Rc::new(RefCell::new(None));
+        let timer_target_slot: Rc<RefCell<Option<Retained<CxActionTarget>>>> =
+            Rc::new(RefCell::new(None));
+        let busy_flag = Rc::new(Cell::new(false));
+
         let win_close = window.clone();
+        let timer_close = Rc::clone(&active_timer);
+        let target_close = Rc::clone(&timer_target_slot);
         let close_btn = make_push_button(mtm, "Close", &bag, move || {
+            if let Some(t) = timer_close.borrow_mut().take() {
+                t.invalidate();
+            }
+            let _ = target_close.borrow_mut().take();
             win_close.close();
         });
         close_btn.setKeyEquivalent(&ns_str("\u{1b}"));
         footer.addArrangedSubview(&close_btn);
 
-        let d_inj = dispatch.clone();
-        let bname_inj = bottle.name.clone();
-        let dir_inj = dir_field.clone();
-        let read_inj = Rc::clone(&read_config);
-        let win_inj = window.clone();
-        let inject_btn = make_push_button(mtm, "Inject into Game", &bag, move || {
-            let p = dir_inj.stringValue().to_string();
-            let trimmed = p.trim();
-            if trimmed.is_empty() {
-                let alert = NSAlert::new(mtm);
-                alert.setAlertStyle(NSAlertStyle::Warning);
-                alert.setMessageText(&ns_str("Select a Game Folder"));
-                alert.setInformativeText(&ns_str(
-                    "Choose a detected game or click Browse… to select the folder containing the game's main .exe (for Unreal Engine games, pick the .../Binaries/Win64 folder).",
-                ));
-                alert.addButtonWithTitle(&ns_str("OK"));
-                alert.runModal();
-                return;
-            }
-            let next_cfg = read_inj(true);
-            d_inj(UiAction::InjectOptiScaler {
-                bottle: bname_inj.clone(),
-                game_dir: PathBuf::from(trimmed),
-                config: next_cfg,
-            });
-            win_inj.close();
-        });
+        let inject_btn = make_push_button(mtm, "Inject into Game", &bag, || {});
         inject_btn.setKeyEquivalent(&ns_str("\r"));
         inject_btn.setBezelColor(Some(&color_control_accent()));
         footer.addArrangedSubview(&inject_btn);
 
         root.addArrangedSubview(&footer);
         stretch_to_parent(&footer, &root);
+
+        // Shared async task runner with live progress bar polling on the main thread
+        enum OptiTaskMsg {
+            Progress(f64, String),
+            Downloaded(Result<(String, PathBuf), String>),
+            Injected(Result<(String, String, PathBuf), String>),
+        }
+
+        let start_progress_poll = {
+            let busy_rc = Rc::clone(&busy_flag);
+            let timer_rc = Rc::clone(&active_timer);
+            let target_rc = Rc::clone(&timer_target_slot);
+            let prog_col_rc = progress_col.clone();
+            let prog_bar_rc = progress_bar.clone();
+            let prog_lbl_rc = progress_label.clone();
+            let rt_lbl_rc = rt_status.clone();
+            let stable_b = stable_btn.clone();
+            let nightly_b = nightly_btn.clone();
+            let inject_b = inject_btn.clone();
+            let rm_b = rm_btn.clone();
+            let win_rc = window.clone();
+            let d_refresh = dispatch.clone();
+
+            Rc::new(move |rx: mpsc::Receiver<OptiTaskMsg>| {
+                busy_rc.set(true);
+                stable_b.setEnabled(false);
+                nightly_b.setEnabled(false);
+                inject_b.setEnabled(false);
+                rm_b.setEnabled(false);
+                prog_col_rc.setHidden(false);
+                prog_bar_rc.setDoubleValue(2.0);
+                prog_lbl_rc.setTextColor(Some(&color_secondary_label()));
+                prog_lbl_rc.setStringValue(&ns_str("Starting…"));
+
+                let rx_cell = Rc::new(RefCell::new(rx));
+                let busy_t = Rc::clone(&busy_rc);
+                let timer_t = Rc::clone(&timer_rc);
+                let target_t = Rc::clone(&target_rc);
+                let bar_t = prog_bar_rc.clone();
+                let lbl_t = prog_lbl_rc.clone();
+                let rt_t = rt_lbl_rc.clone();
+                let sb_t = stable_b.clone();
+                let nb_t = nightly_b.clone();
+                let ib_t = inject_b.clone();
+                let rb_t = rm_b.clone();
+                let w_t = win_rc.clone();
+                let d_t = d_refresh.clone();
+
+                let target = CxActionTarget::new(mtm, move || {
+                    if !w_t.isVisible() {
+                        if let Some(t) = timer_t.borrow_mut().take() {
+                            t.invalidate();
+                        }
+                        let _ = target_t.borrow_mut().take();
+                        busy_t.set(false);
+                        return;
+                    }
+
+                    let mut msgs = Vec::new();
+                    if let Ok(guard) = rx_cell.try_borrow() {
+                        while let Ok(m) = guard.try_recv() {
+                            msgs.push(m);
+                        }
+                    }
+
+                    for m in msgs {
+                        match m {
+                            OptiTaskMsg::Progress(frac, text) => {
+                                bar_t.setDoubleValue((frac.clamp(0.0, 1.0)) * 100.0);
+                                lbl_t.setTextColor(Some(&color_secondary_label()));
+                                lbl_t.setStringValue(&ns_str(&text));
+                            }
+                            OptiTaskMsg::Downloaded(res) => {
+                                busy_t.set(false);
+                                sb_t.setEnabled(true);
+                                nb_t.setEnabled(true);
+                                ib_t.setEnabled(true);
+                                rb_t.setEnabled(true);
+                                if let Some(t) = timer_t.borrow_mut().take() {
+                                    t.invalidate();
+                                }
+                                let _ = target_t.borrow_mut().take();
+                                match res {
+                                    Ok((tag, dir)) => {
+                                        bar_t.setDoubleValue(100.0);
+                                        lbl_t.setTextColor(Some(&color_system_green()));
+                                        lbl_t.setStringValue(&ns_str(&format!(
+                                            "OptiScaler {} downloaded and extracted successfully.",
+                                            tag
+                                        )));
+                                        rt_t.setTextColor(Some(&color_system_green()));
+                                        rt_t.setStringValue(&ns_str(&format!(
+                                            "Installed: {}  ({})",
+                                            tag,
+                                            dir.display()
+                                        )));
+                                    }
+                                    Err(err) => {
+                                        bar_t.setDoubleValue(0.0);
+                                        lbl_t.setTextColor(Some(&color_system_red()));
+                                        lbl_t.setStringValue(&ns_str(&err));
+                                        let alert = NSAlert::new(mtm);
+                                        alert.setAlertStyle(NSAlertStyle::Critical);
+                                        alert.setMessageText(&ns_str("OptiScaler Download Failed"));
+                                        alert.setInformativeText(&ns_str(&err));
+                                        alert.addButtonWithTitle(&ns_str("OK"));
+                                        alert.runModal();
+                                    }
+                                }
+                            }
+                            OptiTaskMsg::Injected(res) => {
+                                busy_t.set(false);
+                                sb_t.setEnabled(true);
+                                nb_t.setEnabled(true);
+                                ib_t.setEnabled(true);
+                                rb_t.setEnabled(true);
+                                if let Some(t) = timer_t.borrow_mut().take() {
+                                    t.invalidate();
+                                }
+                                let _ = target_t.borrow_mut().take();
+                                d_t(UiAction::RefreshBottles);
+                                match res {
+                                    Ok((version, proxy, game_dir)) => {
+                                        bar_t.setDoubleValue(100.0);
+                                        lbl_t.setTextColor(Some(&color_system_green()));
+                                        lbl_t.setStringValue(&ns_str(&format!(
+                                            "Injected OptiScaler {} ({}) — press Insert in-game for GUI.",
+                                            version, proxy
+                                        )));
+                                        rt_t.setTextColor(Some(&color_system_green()));
+                                        rt_t.setStringValue(&ns_str(&format!(
+                                            "Installed: {}",
+                                            version
+                                        )));
+                                        let alert = NSAlert::new(mtm);
+                                        alert.setAlertStyle(NSAlertStyle::Informational);
+                                        alert.setMessageText(&ns_str("FSR 4.1 / OptiScaler Injected"));
+                                        alert.setInformativeText(&ns_str(&format!(
+                                            "Injected OptiScaler {} ({}) into {}.\n\nBottle WINEDLLOVERRIDES and FSR 4.1 environment variables have been configured. Launch your game and press Insert to open the in-game OptiScaler GUI.",
+                                            version,
+                                            proxy,
+                                            game_dir.display()
+                                        )));
+                                        alert.addButtonWithTitle(&ns_str("OK"));
+                                        alert.runModal();
+                                    }
+                                    Err(err) => {
+                                        bar_t.setDoubleValue(0.0);
+                                        lbl_t.setTextColor(Some(&color_system_red()));
+                                        lbl_t.setStringValue(&ns_str(&err));
+                                        let alert = NSAlert::new(mtm);
+                                        alert.setAlertStyle(NSAlertStyle::Critical);
+                                        alert.setMessageText(&ns_str("OptiScaler Injection Failed"));
+                                        alert.setInformativeText(&ns_str(&err));
+                                        alert.addButtonWithTitle(&ns_str("OK"));
+                                        alert.runModal();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+
+                if let Some(old) = timer_rc.borrow_mut().take() {
+                    old.invalidate();
+                }
+                let timer = unsafe {
+                    NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+                        0.06,
+                        &target,
+                        sel!(invoke:),
+                        None,
+                        true,
+                    )
+                };
+                *target_rc.borrow_mut() = Some(target);
+                *timer_rc.borrow_mut() = Some(timer);
+            })
+        };
+
+        // Bind Download Stable
+        {
+            let engine_s = engine_opt.clone();
+            let busy_s = Rc::clone(&busy_flag);
+            let poll_s = Rc::clone(&start_progress_poll);
+            bag.bind_button(&stable_btn, move || {
+                if busy_s.get() {
+                    return;
+                }
+                let Some(engine) = engine_s.clone() else {
+                    return;
+                };
+                let (tx, rx) = mpsc::channel();
+                poll_s(rx);
+                std::thread::spawn(move || {
+                    let res = engine
+                        .download_optiscaler_with_progress(false, &mut |frac, msg| {
+                            let _ = tx.send(OptiTaskMsg::Progress(frac, msg.to_string()));
+                        })
+                        .map_err(|e| format!("{:#}", e));
+                    let _ = tx.send(OptiTaskMsg::Downloaded(res));
+                });
+            });
+        }
+
+        // Bind Download Nightly
+        {
+            let engine_n = engine_opt.clone();
+            let busy_n = Rc::clone(&busy_flag);
+            let poll_n = Rc::clone(&start_progress_poll);
+            bag.bind_button(&nightly_btn, move || {
+                if busy_n.get() {
+                    return;
+                }
+                let Some(engine) = engine_n.clone() else {
+                    return;
+                };
+                let (tx, rx) = mpsc::channel();
+                poll_n(rx);
+                std::thread::spawn(move || {
+                    let res = engine
+                        .download_optiscaler_with_progress(true, &mut |frac, msg| {
+                            let _ = tx.send(OptiTaskMsg::Progress(frac, msg.to_string()));
+                        })
+                        .map_err(|e| format!("{:#}", e));
+                    let _ = tx.send(OptiTaskMsg::Downloaded(res));
+                });
+            });
+        }
+
+        // Bind Inject into Game (with live download + extract + inject progress bar!)
+        {
+            let engine_i = engine_opt;
+            let bottle_i = bottle.clone();
+            let busy_i = Rc::clone(&busy_flag);
+            let poll_i = Rc::clone(&start_progress_poll);
+            let dir_inj = dir_field.clone();
+            let read_inj = Rc::clone(&read_config);
+            bag.bind_button(&inject_btn, move || {
+                if busy_i.get() {
+                    return;
+                }
+                let p = dir_inj.stringValue().to_string();
+                let trimmed = p.trim();
+                if trimmed.is_empty() {
+                    let alert = NSAlert::new(mtm);
+                    alert.setAlertStyle(NSAlertStyle::Warning);
+                    alert.setMessageText(&ns_str("Select a Game Folder"));
+                    alert.setInformativeText(&ns_str(
+                        "Choose a detected game or click Browse… to select the folder containing the game's main .exe (for Unreal Engine games, pick the .../Binaries/Win64 folder).",
+                    ));
+                    alert.addButtonWithTitle(&ns_str("OK"));
+                    alert.runModal();
+                    return;
+                }
+                let Some(engine) = engine_i.clone() else {
+                    return;
+                };
+                let next_cfg = read_inj(true);
+                let game_dir = PathBuf::from(trimmed);
+                let b_clone = bottle_i.clone();
+                let (tx, rx) = mpsc::channel();
+                poll_i(rx);
+                std::thread::spawn(move || {
+                    let res = engine
+                        .inject_optiscaler_into_game_with_progress(
+                            &b_clone,
+                            &game_dir,
+                            &next_cfg,
+                            &mut |frac, msg| {
+                                let _ = tx.send(OptiTaskMsg::Progress(frac, msg.to_string()));
+                            },
+                        )
+                        .map(|m| (m.version, m.proxy_dll, game_dir))
+                        .map_err(|e| format!("{:#}", e));
+                    let _ = tx.send(OptiTaskMsg::Injected(res));
+                });
+            });
+        }
 
         self.present_window("optiscaler_manager", window, bag);
     }

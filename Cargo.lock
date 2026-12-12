@@ -259,6 +259,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation",
+ "plist",
 ]
 
 [[package]]
@@ -307,6 +308,7 @@ dependencies = [
  "image",
  "plist",
  "serde",
+ "serde_json",
  "tar",
  "thiserror",
  "uuid",

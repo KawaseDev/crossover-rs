@@ -2885,7 +2885,7 @@ fn run_standalone_launcher(bottle_name: &str, entry_key: &str, boot_crossover: b
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
-        println!("CrossOver Rust 26.3.0");
+        println!("CrossOver Rust {}", env!("CARGO_PKG_VERSION"));
         return;
     }
 

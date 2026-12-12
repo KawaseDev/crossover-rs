@@ -22,6 +22,8 @@ pub struct AppPreferences {
     pub bottle_dir: Option<PathBuf>,
     pub programs_dir: Option<PathBuf>,
     pub engine_root: Option<PathBuf>,
+    pub custom_engines: Vec<crate::engine_registry::CustomEngineProfile>,
+    pub optiscaler_defaults: crate::optiscaler::OptiScalerConfig,
 
     // Installer Assistant
     pub install_exe_files: bool,
@@ -54,6 +56,8 @@ impl Default for AppPreferences {
             bottle_dir: None,
             programs_dir: None,
             engine_root: None,
+            custom_engines: Vec::new(),
+            optiscaler_defaults: crate::optiscaler::OptiScalerConfig::default(),
             install_exe_files: true,
             enable_32bit_bottles: false,
             auto_update_crossties: true,

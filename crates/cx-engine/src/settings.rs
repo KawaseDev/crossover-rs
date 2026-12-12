@@ -1,5 +1,8 @@
 use anyhow::{Context, Result, anyhow};
-use cx_core::{BottleInfo, CxIni, GraphicsBackend, VulkanBackend, registry};
+use cx_core::{
+    BottleInfo, CustomEngineProfile, CxIni, GraphicsBackend, OptiScalerConfig, ProxyDllName,
+    VulkanBackend, registry,
+};
 use std::fs;
 use std::os::unix::fs as unix_fs;
 
@@ -116,6 +119,135 @@ impl WineEngine {
                 ini.set("EnvironmentVariables", "IS_PREVIEW", "1");
             } else {
                 ini.remove("EnvironmentVariables", "IS_PREVIEW");
+            }
+        })
+    }
+
+    /// Toggle Apple's Metal Performance HUD (`MTL_HUD_ENABLED=1`) for a bottle.
+    pub fn set_metal_hud(&self, bottle: &BottleInfo, enabled: bool) -> Result<()> {
+        self.edit_bottle_conf(bottle, |ini| {
+            if enabled {
+                ini.set("EnvironmentVariables", "MTL_HUD_ENABLED", "1");
+            } else {
+                ini.remove("EnvironmentVariables", "MTL_HUD_ENABLED");
+            }
+        })
+    }
+
+    /// Persist FSR 4.1 / OptiScaler configuration, `WINEDLLOVERRIDES` proxy clause, and
+    /// Proton/Wine FSR 4 upgrade environment variables in `cxbottle.conf`.
+    pub fn set_bottle_fsr4(
+        &self,
+        bottle: &BottleInfo,
+        enabled: bool,
+        cfg: &OptiScalerConfig,
+    ) -> Result<()> {
+        self.edit_bottle_conf(bottle, |ini| {
+            ini.set("OptiScaler", "Enabled", if enabled { "1" } else { "0" });
+            ini.set("OptiScaler", "ProxyDll", cfg.proxy_dll.filename());
+            ini.set("OptiScaler", "Mode", cfg.fsr4_mode.id());
+            ini.set("OptiScaler", "Preset", &cfg.fsr4_preset.min(5).to_string());
+            ini.set(
+                "OptiScaler",
+                "Overlay",
+                if cfg.enable_overlay { "1" } else { "0" },
+            );
+            ini.set("OptiScaler", "ShortcutVk", &cfg.shortcut_vk.to_string());
+            ini.set("OptiScaler", "FrameGen", cfg.frame_gen.ini_value());
+            ini.set(
+                "OptiScaler",
+                "SpoofDxgi",
+                if cfg.spoof_dxgi { "1" } else { "0" },
+            );
+            ini.set(
+                "OptiScaler",
+                "Fsr4UpgradeEnv",
+                if cfg.enable_fsr4_upgrade_env { "1" } else { "0" },
+            );
+            ini.set(
+                "OptiScaler",
+                "Watermark",
+                if cfg.fsr4_watermark { "1" } else { "0" },
+            );
+            if let Some(ref dll) = cfg.custom_fsr4_dll {
+                ini.set("OptiScaler", "CustomDll", &dll.to_string_lossy());
+            } else {
+                ini.remove("OptiScaler", "CustomDll");
+            }
+
+            // Merge proxy override cleanly into WINEDLLOVERRIDES
+            let existing_ovr = ini
+                .get("EnvironmentVariables", "WINEDLLOVERRIDES")
+                .unwrap_or("")
+                .to_string();
+            let mut parts: Vec<String> = existing_ovr
+                .split(';')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .filter(|s| {
+                    let stem = s.split('=').next().unwrap_or("").trim();
+                    !ProxyDllName::ALL
+                        .iter()
+                        .any(|p| p.override_stem().eq_ignore_ascii_case(stem))
+                })
+                .map(ToString::to_string)
+                .collect();
+
+            if enabled {
+                parts.push(cfg.dll_override_clause());
+                ini.set(
+                    "EnvironmentVariables",
+                    "WINEDLLOVERRIDES",
+                    &parts.join(";"),
+                );
+                if cfg.enable_fsr4_upgrade_env {
+                    ini.set("EnvironmentVariables", "PROTON_FSR4_UPGRADE", "1");
+                    ini.set("EnvironmentVariables", "FSR4_UPGRADE", "1");
+                    if cfg.fsr4_mode.force_int8() {
+                        ini.set("EnvironmentVariables", "PROTON_FSR4_RDNA3_UPGRADE", "1");
+                    } else {
+                        ini.remove("EnvironmentVariables", "PROTON_FSR4_RDNA3_UPGRADE");
+                    }
+                } else {
+                    ini.remove("EnvironmentVariables", "PROTON_FSR4_UPGRADE");
+                    ini.remove("EnvironmentVariables", "FSR4_UPGRADE");
+                    ini.remove("EnvironmentVariables", "PROTON_FSR4_RDNA3_UPGRADE");
+                }
+            } else {
+                if parts.is_empty() {
+                    ini.remove("EnvironmentVariables", "WINEDLLOVERRIDES");
+                } else {
+                    ini.set(
+                        "EnvironmentVariables",
+                        "WINEDLLOVERRIDES",
+                        &parts.join(";"),
+                    );
+                }
+                ini.remove("EnvironmentVariables", "PROTON_FSR4_UPGRADE");
+                ini.remove("EnvironmentVariables", "FSR4_UPGRADE");
+                ini.remove("EnvironmentVariables", "PROTON_FSR4_RDNA3_UPGRADE");
+            }
+        })
+    }
+
+    /// Assign a custom Wine / Proton / GPTK engine profile to a bottle (or `None` to revert to
+    /// the default CrossOver Wine engine). Shuts down the bottle cleanly first.
+    pub fn set_bottle_engine(
+        &self,
+        bottle: &BottleInfo,
+        profile: Option<&CustomEngineProfile>,
+    ) -> Result<()> {
+        let _ = self.quit_bottle(bottle);
+        self.edit_bottle_conf(bottle, |ini| match profile {
+            Some(p) => {
+                ini.set("Wine", "EngineID", &p.id);
+                ini.set("Wine", "EngineRoot", &p.root_path.to_string_lossy());
+                ini.set("Wine", "BinPath", &p.bin_dir().to_string_lossy());
+            }
+            None => {
+                ini.remove("Wine", "EngineID");
+                ini.remove("Wine", "EngineRoot");
+                ini.remove("Wine", "BinPath");
             }
         })
     }

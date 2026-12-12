@@ -234,6 +234,10 @@ impl UserPaths {
         self.cx_home.join("gstreamer-1.0-registry.x86_64.bin")
     }
 
+    pub fn optiscaler_dir(&self) -> PathBuf {
+        self.cx_home.join("OptiScaler")
+    }
+
     pub fn prefs_file() -> PathBuf {
         let home = home_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
         home.join("Library/Preferences/com.crossover-rs.CrossOver.json")

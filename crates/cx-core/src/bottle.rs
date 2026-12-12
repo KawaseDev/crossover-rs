@@ -253,11 +253,16 @@ pub struct BottleSettings {
     pub graphics: GraphicsBackend,
     pub vulkan: VulkanBackend,
     pub dlss: bool,
+    pub fsr4_enabled: bool,
+    pub metal_hud: bool,
     pub msync: bool,
     pub high_resolution: bool,
     pub preview: bool,
     pub is_default: bool,
     pub description: String,
+    pub custom_engine_id: Option<String>,
+    pub custom_engine_root: Option<PathBuf>,
+    pub optiscaler: crate::optiscaler::OptiScalerConfig,
     pub custom_env: Vec<(String, String)>,
 }
 
@@ -267,11 +272,16 @@ impl Default for BottleSettings {
             graphics: GraphicsBackend::Auto,
             vulkan: VulkanBackend::MoltenVk,
             dlss: false,
+            fsr4_enabled: false,
+            metal_hud: false,
             msync: true,
             high_resolution: false,
             preview: false,
             is_default: false,
             description: String::new(),
+            custom_engine_id: None,
+            custom_engine_root: None,
+            optiscaler: crate::optiscaler::OptiScalerConfig::default(),
             custom_env: Vec::new(),
         }
     }

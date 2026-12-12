@@ -159,6 +159,73 @@ impl WineEngine {
                 .get("EnvironmentVariables", "DXMT_ENABLE_NVEXT")
                 .map(is_truthy)
                 .unwrap_or(false);
+        let metal_hud = ini
+            .get("EnvironmentVariables", "MTL_HUD_ENABLED")
+            .map(is_truthy)
+            .unwrap_or(false);
+        let fsr4_enabled = ini
+            .get("OptiScaler", "Enabled")
+            .map(is_truthy)
+            .unwrap_or(false)
+            || ini
+                .get("EnvironmentVariables", "PROTON_FSR4_UPGRADE")
+                .map(is_truthy)
+                .unwrap_or(false);
+        let optiscaler = cx_core::OptiScalerConfig {
+            enabled: fsr4_enabled,
+            proxy_dll: ini
+                .get("OptiScaler", "ProxyDll")
+                .map(cx_core::ProxyDllName::from_name)
+                .unwrap_or(cx_core::ProxyDllName::Version),
+            fsr4_mode: ini
+                .get("OptiScaler", "Mode")
+                .map(cx_core::Fsr4Mode::from_id)
+                .unwrap_or(cx_core::Fsr4Mode::Fsr41Int8),
+            fsr4_preset: ini
+                .get("OptiScaler", "Preset")
+                .and_then(|s| s.parse::<u8>().ok())
+                .unwrap_or(0)
+                .min(5),
+            enable_overlay: ini
+                .get("OptiScaler", "Overlay")
+                .map(is_truthy)
+                .unwrap_or(true),
+            shortcut_vk: ini
+                .get("OptiScaler", "ShortcutVk")
+                .and_then(|s| s.parse::<i32>().ok())
+                .unwrap_or(0x2D),
+            frame_gen: ini
+                .get("OptiScaler", "FrameGen")
+                .map(cx_core::FrameGenMode::from_ini)
+                .unwrap_or(cx_core::FrameGenMode::Disabled),
+            spoof_dxgi: ini
+                .get("OptiScaler", "SpoofDxgi")
+                .map(is_truthy)
+                .unwrap_or(true),
+            enable_fsr4_upgrade_env: ini
+                .get("OptiScaler", "Fsr4UpgradeEnv")
+                .map(is_truthy)
+                .unwrap_or(true),
+            fsr4_watermark: ini
+                .get("OptiScaler", "Watermark")
+                .map(is_truthy)
+                .unwrap_or(false),
+            custom_fsr4_dll: ini
+                .get("OptiScaler", "CustomDll")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from),
+        };
+        let custom_engine_id = ini
+            .get("Wine", "EngineID")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let custom_engine_root = ini
+            .get("Wine", "EngineRoot")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
         let msync = ini
             .get("EnvironmentVariables", "WINEMSYNC")
             .map(is_truthy)
@@ -180,11 +247,16 @@ impl WineEngine {
             graphics,
             vulkan,
             dlss,
+            fsr4_enabled,
+            metal_hud,
             msync,
             high_resolution,
             preview,
             is_default,
             description,
+            custom_engine_id,
+            custom_engine_root,
+            optiscaler,
             custom_env,
         };
 

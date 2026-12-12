@@ -1,5 +1,8 @@
 use anyhow::{Context, Result, anyhow};
-use cx_core::{AppPreferences, BottleInfo, CxIni, EnginePaths, RunOptions, UserPaths, default_log_path};
+use cx_core::{
+    AppPreferences, BottleInfo, CustomEngineProfile, CxIni, EnginePaths, RunOptions, UserPaths,
+    default_log_path,
+};
 use std::collections::HashMap;
 use std::env;
 use std::fs::{self, File};
@@ -25,6 +28,16 @@ pub struct ExecOutput {
     pub log_file: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone)]
+struct ResolvedRuntime {
+    bin_dir: PathBuf,
+    wineloader: PathBuf,
+    wineserver: PathBuf,
+    winewrapper: Option<PathBuf>,
+    dll_path: String,
+    lib64_path: Option<PathBuf>,
+}
+
 impl WineEngine {
     pub fn new(engine: EnginePaths, user: UserPaths) -> Self {
         Self { engine, user }
@@ -36,8 +49,49 @@ impl WineEngine {
         Some(Self { engine, user })
     }
 
+    /// Resolve either a bottle's custom `[Wine] EngineRoot` (Proton / Custom Wine / GPTK)
+    /// or the default discovered CrossOver engine.
+    fn resolve_runtime(&self, bottle_dir: &Path, is_64bit: bool) -> ResolvedRuntime {
+        let conf_path = bottle_dir.join("cxbottle.conf");
+        if let Ok(ini) = CxIni::load(&conf_path) {
+            if let Some(custom_root) = ini
+                .get("Wine", "EngineRoot")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if let Ok(profile) = CustomEngineProfile::inspect_directory(Path::new(custom_root))
+                {
+                    let dll_path = profile.dll_path_string(is_64bit);
+                    return ResolvedRuntime {
+                        bin_dir: profile.bin_dir(),
+                        wineloader: profile.wineloader,
+                        wineserver: profile.wineserver,
+                        winewrapper: profile.winewrapper,
+                        dll_path,
+                        lib64_path: profile.lib64_path,
+                    };
+                }
+            }
+        }
+
+        let wrapper = self.engine.winewrapper();
+        ResolvedRuntime {
+            bin_dir: self.engine.bin_dir(),
+            wineloader: self.engine.wineloader(),
+            wineserver: self.engine.wineserver(),
+            winewrapper: wrapper.is_file().then_some(wrapper),
+            dll_path: self.engine.wine_dll_path(is_64bit),
+            lib64_path: self
+                .engine
+                .cx_root
+                .join("lib64")
+                .is_dir()
+                .then(|| self.engine.cx_root.join("lib64")),
+        }
+    }
+
     /// Construct the complete environment map required to drive `wineloader` / `wineserver`
-    /// for a given bottle without any Perl or Python wrapper scripts.
+    /// for a given bottle (respecting per-bottle custom Wine/Proton engines) without any Perl/Python.
     pub fn build_wine_env(
         &self,
         bottle_name: &str,
@@ -47,8 +101,9 @@ impl WineEngine {
         log_channels: Option<&str>,
     ) -> HashMap<String, String> {
         let mut env_map: HashMap<String, String> = env::vars().collect();
+        let rt = self.resolve_runtime(bottle_dir, is_64bit);
 
-        let bin_dir = self.engine.bin_dir();
+        let bin_dir = rt.bin_dir;
         let new_path = match env_map.get("PATH") {
             Some(existing) if !existing.is_empty() => {
                 format!("{}:{}", bin_dir.display(), existing)
@@ -56,7 +111,7 @@ impl WineEngine {
             _ => bin_dir.to_string_lossy().into_owned(),
         };
 
-        let wineloader = self.engine.wineloader().to_string_lossy().into_owned();
+        let wineloader = rt.wineloader.to_string_lossy().into_owned();
         env_map.insert(
             "CX_ROOT".into(),
             self.engine.cx_root.to_string_lossy().into_owned(),
@@ -75,13 +130,25 @@ impl WineEngine {
         env_map.insert("CX_WINELOADER".into(), wineloader);
         env_map.insert(
             "WINESERVER".into(),
-            self.engine.wineserver().to_string_lossy().into_owned(),
+            rt.wineserver.to_string_lossy().into_owned(),
         );
-        env_map.insert("WINEDLLPATH".into(), self.engine.wine_dll_path(is_64bit));
-        env_map.insert(
-            "WINEWRAPPER".into(),
-            self.engine.winewrapper().to_string_lossy().into_owned(),
-        );
+        if !rt.dll_path.is_empty() {
+            env_map.insert("WINEDLLPATH".into(), rt.dll_path);
+        }
+        if let Some(ref wrapper) = rt.winewrapper {
+            env_map.insert(
+                "WINEWRAPPER".into(),
+                wrapper.to_string_lossy().into_owned(),
+            );
+        }
+        if let Some(ref lib64) = rt.lib64_path {
+            let lib64_s = lib64.to_string_lossy().into_owned();
+            let merged_dyld = match env_map.get("DYLD_FALLBACK_LIBRARY_PATH") {
+                Some(prev) if !prev.is_empty() => format!("{}:{}", lib64_s, prev),
+                _ => lib64_s,
+            };
+            env_map.insert("DYLD_FALLBACK_LIBRARY_PATH".into(), merged_dyld);
+        }
         env_map.insert(
             "CX_APPLEGPTK_LIBD3DSHARED_PATH".into(),
             self.engine
@@ -172,9 +239,47 @@ impl WineEngine {
             log_channels,
         );
 
-        let mut cmd = Command::new(self.engine.wineloader());
-        cmd.arg(self.engine.winewrapper());
-        cmd.args(mode_args);
+        let rt = self.resolve_runtime(&bottle.path, !bottle.is_32bit);
+        let mut cmd = Command::new(&rt.wineloader);
+        if let Some(ref wrapper) = rt.winewrapper {
+            cmd.arg(wrapper);
+            cmd.args(mode_args);
+        } else {
+            // Custom Wine / Proton engine without CrossOver's winewrapper.exe:
+            // strip wrapper-specific flags and pass the command directly to wine/wine64.
+            let mut is_start = false;
+            let mut workdir: Option<&str> = None;
+            let mut after_sep: Vec<&str> = Vec::new();
+            let mut i = 0;
+            while i < mode_args.len() {
+                match mode_args[i] {
+                    "--" => {
+                        after_sep.extend_from_slice(&mode_args[i + 1..]);
+                        break;
+                    }
+                    "--start" => is_start = true,
+                    "--workdir" => {
+                        if let Some(wd) = mode_args.get(i + 1) {
+                            workdir = Some(wd);
+                            i += 1;
+                        }
+                    }
+                    "--run" | "--new-console" | "--no-quotes" | "--no-convert" => {}
+                    _ => {}
+                }
+                i += 1;
+            }
+            if let Some(wd) = workdir {
+                if Path::new(wd).is_dir() {
+                    cmd.current_dir(wd);
+                }
+            }
+            if is_start {
+                cmd.arg("start");
+                cmd.arg("/unix");
+            }
+            cmd.args(&after_sep);
+        }
         cmd.env_clear();
         cmd.envs(&env_map);
 
@@ -255,9 +360,9 @@ impl WineEngine {
     ) -> Result<ExecOutput> {
         let env_map = self.build_wine_env(bottle_name, bottle_dir, is_64bit, extra_env, None);
 
-        let mut cmd = Command::new(self.engine.wineloader());
-        let wrapper = self.engine.winewrapper();
-        if wrapper.is_file() {
+        let rt = self.resolve_runtime(bottle_dir, is_64bit);
+        let mut cmd = Command::new(&rt.wineloader);
+        if let Some(ref wrapper) = rt.winewrapper {
             cmd.arg(wrapper);
             cmd.arg("--run");
             cmd.arg("--");
@@ -270,7 +375,7 @@ impl WineEngine {
         execute_command(cmd, None, wait)
     }
 
-    /// Run `$CX_ROOT/bin/wineserver` with the given arguments for a bottle.
+    /// Run `wineserver` (default or custom engine) with the given arguments for a bottle.
     pub fn run_wineserver(
         &self,
         bottle_dir: &Path,
@@ -281,9 +386,10 @@ impl WineEngine {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("default");
+        let rt = self.resolve_runtime(bottle_dir, is_64bit);
         let env_map = self.build_wine_env(bottle_name, bottle_dir, is_64bit, &[], None);
 
-        let status = Command::new(self.engine.wineserver())
+        let status = Command::new(&rt.wineserver)
             .args(args)
             .env_clear()
             .envs(&env_map)
@@ -307,11 +413,11 @@ impl WineEngine {
         bottle: &BottleInfo,
         reg_script: &str,
     ) -> Result<ExecOutput> {
+        let rt = self.resolve_runtime(&bottle.path, !bottle.is_32bit);
         let env_map = self.build_wine_env(&bottle.name, &bottle.path, !bottle.is_32bit, &[], None);
 
-        let mut cmd = Command::new(self.engine.wineloader());
-        let wrapper = self.engine.winewrapper();
-        if wrapper.is_file() {
+        let mut cmd = Command::new(&rt.wineloader);
+        if let Some(ref wrapper) = rt.winewrapper {
             cmd.arg(wrapper);
             cmd.arg("--run");
             cmd.arg("--");

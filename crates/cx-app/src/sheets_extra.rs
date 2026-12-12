@@ -8,7 +8,10 @@ use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::mpsc;
 
-use cx_core::{validate_bottle_name, AppPreferences, BottleTemplate};
+use cx_core::{
+    validate_bottle_name, AppPreferences, BottleInfo, BottleTemplate, FrameGenMode, Fsr4Mode,
+    OptiScalerConfig, ProxyDllName,
+};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{sel, AnyThread, MainThreadOnly};
@@ -16,16 +19,17 @@ use objc2_app_kit::{
     NSAlert, NSAlertSecondButtonReturn, NSAlertStyle, NSAutoresizingMaskOptions,
     NSBackingStoreType, NSBezelStyle, NSBorderType, NSButton, NSButtonType, NSControlStateValueOff,
     NSControlStateValueOn, NSImageScaling, NSImageView, NSLayoutAttribute, NSLayoutConstraint,
-    NSLayoutConstraintOrientation, NSLineBreakMode, NSPopUpButton, NSPopover, NSPopoverBehavior,
-    NSProgressIndicator, NSProgressIndicatorStyle, NSScrollView, NSSearchField, NSSecureTextField,
-    NSStackView, NSTextAlignment, NSTextField, NSTextView, NSView, NSViewController, NSWindow,
-    NSWindowStyleMask, NSWorkspace,
+    NSLayoutConstraintOrientation, NSLineBreakMode, NSModalResponseOK, NSOpenPanel, NSPopUpButton,
+    NSPopover, NSPopoverBehavior, NSProgressIndicator, NSProgressIndicatorStyle, NSScrollView,
+    NSSearchField, NSSecureTextField, NSStackView, NSTextAlignment, NSTextField, NSTextView,
+    NSView, NSViewController, NSWindow, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSAttributedString, NSDictionary, NSPoint, NSRange, NSRect,
     NSRectEdge, NSSize, NSTimer, NSURL,
 };
 
+use crate::sheets::pick_open_file;
 use crate::state::{ActionDispatcher, AppState, UiAction};
 use crate::theme::{
     color_control_accent, color_label, color_link, color_secondary_label, color_selection_pill,
@@ -1924,6 +1928,605 @@ impl ExtraSheets {
         stretch_to_parent(&footer, &root);
 
         self.present_window("github_update", window, bag);
+    }
+
+    // -----------------------------------------------------------------------
+    // 10. FSR 4.1 & OptiScaler Manager Window
+    // -----------------------------------------------------------------------
+
+    pub fn show_optiscaler_window(
+        &self,
+        mtm: MainThreadMarker,
+        bottle: &BottleInfo,
+        state: &AppState,
+        dispatch: &ActionDispatcher,
+    ) {
+        let title = format!("FSR 4.1 & OptiScaler — {}", bottle.name);
+        let window = make_dialog_window(mtm, &title, 610.0, 625.0);
+        let bag = RetainBag::new();
+        let content = window.contentView().expect("dialog window has contentView");
+
+        let root = make_vertical_stack(mtm, 11.0);
+        content.addSubview(&root);
+        pin_edges(&root, &content, edge_insets(18.0, 20.0, 16.0, 20.0));
+
+        // Intro header
+        let hdr = make_wrapping_label(
+            mtm,
+            "Inject OptiScaler (optiscaler/OptiScaler) into any Windows game in this bottle to unlock FSR 4.1 (INT8 any-GPU or Native FP8), FSR 3.1, XeSS, DLSS→MetalFX, Frame Generation, and the in-game ImGui overlay (press Insert in-game).",
+            12.0,
+            weight_regular(),
+            &color_secondary_label(),
+        );
+        root.addArrangedSubview(&hdr);
+        stretch_to_parent(&hdr, &root);
+
+        // --- Section 1: OptiScaler Runtime Cache ---
+        let engine_opt = state.make_engine();
+        let installed = engine_opt.as_ref().and_then(|e| e.installed_optiscaler());
+        let detected_games = engine_opt
+            .as_ref()
+            .map(|e| e.scan_bottle_games(bottle))
+            .unwrap_or_default();
+
+        let runtime_hdr = make_label(
+            mtm,
+            "OptiScaler Runtime",
+            12.5,
+            weight_semibold(),
+            &color_label(),
+        );
+        root.addArrangedSubview(&runtime_hdr);
+
+        let (rt_text, rt_color) = match &installed {
+            Some((tag, dir)) => (
+                format!("Installed: {}  ({})", tag, dir.display()),
+                color_system_green(),
+            ),
+            None => (
+                "Not downloaded yet (will auto-download Stable on Inject, or download below)."
+                    .to_string(),
+                color_system_orange(),
+            ),
+        };
+        let rt_status = make_label(mtm, &rt_text, 11.5, weight_medium(), &rt_color);
+        rt_status.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
+        root.addArrangedSubview(&rt_status);
+        stretch_to_parent(&rt_status, &root);
+
+        let dl_row = make_horizontal_stack(mtm, 8.0);
+        let d_stable = dispatch.clone();
+        let bname_stable = bottle.name.clone();
+        let stable_btn = make_push_button(mtm, "Download Stable (v0.9.5)", &bag, move || {
+            d_stable(UiAction::DownloadOptiScaler {
+                bottle: bname_stable.clone(),
+                nightly: false,
+            });
+        });
+        dl_row.addArrangedSubview(&stable_btn);
+
+        let d_nightly = dispatch.clone();
+        let bname_nightly = bottle.name.clone();
+        let nightly_btn = make_push_button(mtm, "Download Nightly (Opti v10)", &bag, move || {
+            d_nightly(UiAction::DownloadOptiScaler {
+                bottle: bname_nightly.clone(),
+                nightly: true,
+            });
+        });
+        dl_row.addArrangedSubview(&nightly_btn);
+
+        let cache_dir = state.user_paths.optiscaler_dir();
+        let open_cache_btn = make_push_button(mtm, "Open Cache", &bag, move || {
+            let _ = std::fs::create_dir_all(&cache_dir);
+            let _ = Command::new("open").arg(&cache_dir).spawn();
+        });
+        dl_row.addArrangedSubview(&open_cache_btn);
+        dl_row.addArrangedSubview(&make_flexible_spacer(mtm));
+        root.addArrangedSubview(&dl_row);
+        stretch_to_parent(&dl_row, &root);
+
+        let sep1 = make_separator(mtm);
+        root.addArrangedSubview(&sep1);
+        stretch_to_parent(&sep1, &root);
+
+        // --- Section 2: Target Game Directory ---
+        let game_hdr = make_label(
+            mtm,
+            "Target Game",
+            12.5,
+            weight_semibold(),
+            &color_label(),
+        );
+        root.addArrangedSubview(&game_hdr);
+
+        let games_rc = Rc::new(detected_games);
+        let initial_dir = games_rc
+            .first()
+            .map(|g| g.game_dir.display().to_string())
+            .unwrap_or_default();
+
+        let game_popup = make_popup(mtm);
+        if games_rc.is_empty() {
+            game_popup.addItemWithTitle(&ns_str(
+                "No Steam / Epic / GOG games detected — click Browse… below",
+            ));
+            game_popup.setEnabled(false);
+        } else {
+            for g in games_rc.iter() {
+                let badge = match &g.optiscaler_proxy {
+                    Some(proxy) => format!(" [Injected: {}]", proxy),
+                    None => " [Not injected]".to_string(),
+                };
+                game_popup.addItemWithTitle(&ns_str(&format!("{}{}", g.name, badge)));
+            }
+            game_popup.selectItemAtIndex(0);
+        }
+        let game_row = make_form_row(mtm, "Detected Game:", 120.0, &game_popup);
+        root.addArrangedSubview(&game_row);
+        stretch_to_parent(&game_row, &root);
+
+        let dir_hbox = make_horizontal_stack(mtm, 8.0);
+        let dir_field = make_editable_field(
+            mtm,
+            &initial_dir,
+            "Game executable folder (e.g. .../Binaries/Win64)",
+        );
+        dir_hbox.addArrangedSubview(&dir_field);
+
+        let dir_field_browse = dir_field.clone();
+        let browse_game_btn = make_push_button(mtm, "Browse…", &bag, move || {
+            if let Some(p) = pick_open_file(
+                mtm,
+                "Choose Game Executable Folder (where the main .exe lives)",
+                &[],
+                true,
+            ) {
+                dir_field_browse.setStringValue(&ns_str(&p.display().to_string()));
+            }
+        });
+        set_fixed_width(&browse_game_btn, 84.0);
+        dir_hbox.addArrangedSubview(&browse_game_btn);
+
+        let dir_row = make_form_row(mtm, "Game Folder:", 120.0, &dir_hbox);
+        root.addArrangedSubview(&dir_row);
+        stretch_to_parent(&dir_row, &root);
+
+        // Sync popup selection -> dir_field
+        {
+            let games_cb = Rc::clone(&games_rc);
+            let dir_cb = dir_field.clone();
+            bag.bind_popup(&game_popup, move |idx| {
+                if idx >= 0 {
+                    if let Some(g) = games_cb.get(idx as usize) {
+                        dir_cb.setStringValue(&ns_str(&g.game_dir.display().to_string()));
+                    }
+                }
+            });
+        }
+
+        let sep2 = make_separator(mtm);
+        root.addArrangedSubview(&sep2);
+        stretch_to_parent(&sep2, &root);
+
+        // --- Section 3: OptiScaler & FSR 4.1 Configuration ---
+        let cfg = &bottle.settings.optiscaler;
+
+        let cfg_hdr = make_label(
+            mtm,
+            "Upscaler & Overlay Configuration",
+            12.5,
+            weight_semibold(),
+            &color_label(),
+        );
+        root.addArrangedSubview(&cfg_hdr);
+
+        let proxy_popup = make_popup(mtm);
+        let mut proxy_sel: isize = 0;
+        for (i, p) in ProxyDllName::ALL.iter().enumerate() {
+            proxy_popup.addItemWithTitle(&ns_str(p.display_label()));
+            if *p == cfg.proxy_dll {
+                proxy_sel = i as isize;
+            }
+        }
+        proxy_popup.selectItemAtIndex(proxy_sel);
+        let proxy_row = make_form_row(mtm, "Proxy DLL:", 120.0, &proxy_popup);
+        root.addArrangedSubview(&proxy_row);
+        stretch_to_parent(&proxy_row, &root);
+
+        let mode_popup = make_popup(mtm);
+        let mut mode_sel: isize = 0;
+        for (i, m) in Fsr4Mode::ALL.iter().enumerate() {
+            mode_popup.addItemWithTitle(&ns_str(m.display_label()));
+            if *m == cfg.fsr4_mode {
+                mode_sel = i as isize;
+            }
+        }
+        mode_popup.selectItemAtIndex(mode_sel);
+        let mode_row = make_form_row(mtm, "Upscaler Mode:", 120.0, &mode_popup);
+        root.addArrangedSubview(&mode_row);
+        stretch_to_parent(&mode_row, &root);
+
+        let preset_popup = make_popup(mtm);
+        let presets = [
+            "Preset 0 — Default (Balanced)",
+            "Preset 1 — Quality",
+            "Preset 2 — Sharp",
+            "Preset 3 — Stability",
+            "Preset 4 — Performance",
+            "Preset 5 — Ultra Performance",
+        ];
+        for label in presets {
+            preset_popup.addItemWithTitle(&ns_str(label));
+        }
+        preset_popup.selectItemAtIndex((cfg.fsr4_preset.min(5)) as isize);
+        let preset_row = make_form_row(mtm, "FSR 4 Preset:", 120.0, &preset_popup);
+        root.addArrangedSubview(&preset_row);
+        stretch_to_parent(&preset_row, &root);
+
+        let fg_popup = make_popup(mtm);
+        let mut fg_sel: isize = 0;
+        for (i, f) in FrameGenMode::ALL.iter().enumerate() {
+            fg_popup.addItemWithTitle(&ns_str(f.display_label()));
+            if *f == cfg.frame_gen {
+                fg_sel = i as isize;
+            }
+        }
+        fg_popup.selectItemAtIndex(fg_sel);
+        let fg_row = make_form_row(mtm, "Frame Gen:", 120.0, &fg_popup);
+        root.addArrangedSubview(&fg_row);
+        stretch_to_parent(&fg_row, &root);
+
+        let overlay_cb = make_checkbox(
+            mtm,
+            "Enable In-Game Overlay GUI (toggle with Insert key)",
+            cfg.enable_overlay,
+            &bag,
+            |_| {},
+        );
+        let overlay_row = make_indented_row(mtm, 128.0, &overlay_cb);
+        root.addArrangedSubview(&overlay_row);
+        stretch_to_parent(&overlay_row, &root);
+
+        let spoof_cb = make_checkbox(
+            mtm,
+            "Spoof GPU (DXGI & Streamline — unlock upscaler options in any game)",
+            cfg.spoof_dxgi,
+            &bag,
+            |_| {},
+        );
+        let spoof_row = make_indented_row(mtm, 128.0, &spoof_cb);
+        root.addArrangedSubview(&spoof_row);
+        stretch_to_parent(&spoof_row, &root);
+
+        let env_cb = make_checkbox(
+            mtm,
+            "Export PROTON_FSR4_UPGRADE=1 & FSR4_UPGRADE=1 in bottle",
+            cfg.enable_fsr4_upgrade_env,
+            &bag,
+            |_| {},
+        );
+        let env_row = make_indented_row(mtm, 128.0, &env_cb);
+        root.addArrangedSubview(&env_row);
+        stretch_to_parent(&env_row, &root);
+
+        let watermark_cb = make_checkbox(
+            mtm,
+            "Show FSR 4 debug watermark",
+            cfg.fsr4_watermark,
+            &bag,
+            |_| {},
+        );
+        let wm_row = make_indented_row(mtm, 128.0, &watermark_cb);
+        root.addArrangedSubview(&wm_row);
+        stretch_to_parent(&wm_row, &root);
+
+        // Optional custom FSR 4 DLL row
+        let dll_hbox = make_horizontal_stack(mtm, 6.0);
+        let custom_dll_initial = cfg
+            .custom_fsr4_dll
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        let dll_field = make_editable_field(
+            mtm,
+            &custom_dll_initial,
+            "Optional amdxcffx64.dll or amd_fidelityfx_upscaler_dx12.dll",
+        );
+        dll_hbox.addArrangedSubview(&dll_field);
+
+        let dll_field_browse = dll_field.clone();
+        let browse_dll_btn = make_push_button(mtm, "Browse…", &bag, move || {
+            if let Some(p) = pick_open_file(mtm, "Select Custom FSR 4 DLL", &["dll"], false) {
+                dll_field_browse.setStringValue(&ns_str(&p.display().to_string()));
+            }
+        });
+        set_fixed_width(&browse_dll_btn, 78.0);
+        dll_hbox.addArrangedSubview(&browse_dll_btn);
+
+        let dll_row = make_form_row(mtm, "Custom FSR4 DLL:", 120.0, &dll_hbox);
+        root.addArrangedSubview(&dll_row);
+        stretch_to_parent(&dll_row, &root);
+
+        root.addArrangedSubview(&make_flexible_spacer(mtm));
+
+        let sep3 = make_separator(mtm);
+        root.addArrangedSubview(&sep3);
+        stretch_to_parent(&sep3, &root);
+
+        // Helper closure to snapshot current form -> OptiScalerConfig
+        let read_config = {
+            let proxy_p = proxy_popup.clone();
+            let mode_p = mode_popup.clone();
+            let preset_p = preset_popup.clone();
+            let fg_p = fg_popup.clone();
+            let ov_c = overlay_cb.clone();
+            let sp_c = spoof_cb.clone();
+            let en_c = env_cb.clone();
+            let wm_c = watermark_cb.clone();
+            let dll_f = dll_field.clone();
+            let shortcut_vk = cfg.shortcut_vk;
+            Rc::new(move |enabled: bool| -> OptiScalerConfig {
+                let proxy = ProxyDllName::ALL
+                    .get(proxy_p.indexOfSelectedItem().max(0) as usize)
+                    .copied()
+                    .unwrap_or(ProxyDllName::Version);
+                let mode = Fsr4Mode::ALL
+                    .get(mode_p.indexOfSelectedItem().max(0) as usize)
+                    .copied()
+                    .unwrap_or(Fsr4Mode::Fsr41Int8);
+                let preset = preset_p.indexOfSelectedItem().clamp(0, 5) as u8;
+                let fg = FrameGenMode::ALL
+                    .get(fg_p.indexOfSelectedItem().max(0) as usize)
+                    .copied()
+                    .unwrap_or(FrameGenMode::Disabled);
+                let dll_str = dll_f.stringValue().to_string();
+                let custom_fsr4_dll = if dll_str.trim().is_empty() {
+                    None
+                } else {
+                    Some(PathBuf::from(dll_str.trim()))
+                };
+                OptiScalerConfig {
+                    enabled,
+                    proxy_dll: proxy,
+                    fsr4_mode: mode,
+                    fsr4_preset: preset,
+                    enable_overlay: ov_c.state() == NSControlStateValueOn,
+                    shortcut_vk,
+                    frame_gen: fg,
+                    spoof_dxgi: sp_c.state() == NSControlStateValueOn,
+                    enable_fsr4_upgrade_env: en_c.state() == NSControlStateValueOn,
+                    fsr4_watermark: wm_c.state() == NSControlStateValueOn,
+                    custom_fsr4_dll,
+                }
+            })
+        };
+
+        // Footer buttons
+        let footer = make_horizontal_stack(mtm, 8.0);
+
+        let d_rm = dispatch.clone();
+        let bname_rm = bottle.name.clone();
+        let dir_rm = dir_field.clone();
+        let rm_btn = make_push_button(mtm, "Remove from Game", &bag, move || {
+            let p = dir_rm.stringValue().to_string();
+            if !p.trim().is_empty() {
+                d_rm(UiAction::RemoveOptiScaler {
+                    bottle: bname_rm.clone(),
+                    game_dir: PathBuf::from(p.trim()),
+                });
+            }
+        });
+        footer.addArrangedSubview(&rm_btn);
+
+        let d_save = dispatch.clone();
+        let bname_save = bottle.name.clone();
+        let read_save = Rc::clone(&read_config);
+        let save_btn = make_push_button(mtm, "Save Defaults", &bag, move || {
+            let next_cfg = read_save(true);
+            d_save(UiAction::SetBottleFsr4 {
+                bottle: bname_save.clone(),
+                enabled: true,
+                config: next_cfg,
+            });
+        });
+        footer.addArrangedSubview(&save_btn);
+
+        footer.addArrangedSubview(&make_flexible_spacer(mtm));
+
+        let win_close = window.clone();
+        let close_btn = make_push_button(mtm, "Close", &bag, move || {
+            win_close.close();
+        });
+        close_btn.setKeyEquivalent(&ns_str("\u{1b}"));
+        footer.addArrangedSubview(&close_btn);
+
+        let d_inj = dispatch.clone();
+        let bname_inj = bottle.name.clone();
+        let dir_inj = dir_field.clone();
+        let read_inj = Rc::clone(&read_config);
+        let win_inj = window.clone();
+        let inject_btn = make_push_button(mtm, "Inject into Game", &bag, move || {
+            let p = dir_inj.stringValue().to_string();
+            let trimmed = p.trim();
+            if trimmed.is_empty() {
+                let alert = NSAlert::new(mtm);
+                alert.setAlertStyle(NSAlertStyle::Warning);
+                alert.setMessageText(&ns_str("Select a Game Folder"));
+                alert.setInformativeText(&ns_str(
+                    "Choose a detected game or click Browse… to select the folder containing the game's main .exe (for Unreal Engine games, pick the .../Binaries/Win64 folder).",
+                ));
+                alert.addButtonWithTitle(&ns_str("OK"));
+                alert.runModal();
+                return;
+            }
+            let next_cfg = read_inj(true);
+            d_inj(UiAction::InjectOptiScaler {
+                bottle: bname_inj.clone(),
+                game_dir: PathBuf::from(trimmed),
+                config: next_cfg,
+            });
+            win_inj.close();
+        });
+        inject_btn.setKeyEquivalent(&ns_str("\r"));
+        inject_btn.setBezelColor(Some(&color_control_accent()));
+        footer.addArrangedSubview(&inject_btn);
+
+        root.addArrangedSubview(&footer);
+        stretch_to_parent(&footer, &root);
+
+        self.present_window("optiscaler_manager", window, bag);
+    }
+
+    // -----------------------------------------------------------------------
+    // 11. Custom Wine / Proton / GPTK Engines Manager Window
+    // -----------------------------------------------------------------------
+
+    pub fn show_custom_engines_window(
+        &self,
+        mtm: MainThreadMarker,
+        state: &AppState,
+        dispatch: &ActionDispatcher,
+    ) {
+        let window = make_dialog_window(mtm, "Manage Custom Wine / Proton Engines", 580.0, 420.0);
+        let bag = RetainBag::new();
+        let content = window.contentView().expect("dialog window has contentView");
+
+        let root = make_vertical_stack(mtm, 12.0);
+        content.addSubview(&root);
+        pin_edges(&root, &content, edge_insets(18.0, 20.0, 16.0, 20.0));
+
+        let desc = make_wrapping_label(
+            mtm,
+            "Register custom Wine, Proton / GE-Proton, Game Porting Toolkit, or alternate CrossOver engine directories or .app bundles. Once added, select any engine per bottle under Advanced Settings → Engine.",
+            12.0,
+            weight_regular(),
+            &color_secondary_label(),
+        );
+        root.addArrangedSubview(&desc);
+        stretch_to_parent(&desc, &root);
+
+        // Built-in default engine summary
+        let built_in_text = match &state.engine_paths {
+            Some(ep) => format!(
+                "Default Built-in Engine: CrossOver Wine ({})",
+                ep.cx_root.display()
+            ),
+            None => "Default Built-in Engine: Not found".to_string(),
+        };
+        let built_in_lbl = make_label(
+            mtm,
+            &built_in_text,
+            11.5,
+            weight_medium(),
+            &color_secondary_label(),
+        );
+        built_in_lbl.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
+        root.addArrangedSubview(&built_in_lbl);
+        stretch_to_parent(&built_in_lbl, &root);
+
+        // Scrollable list of registered custom engines
+        let list_doc = CxFlippedView::new(mtm);
+        list_doc.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(520.0, 220.0)));
+        let list_stack = make_vertical_stack(mtm, 8.0);
+        list_doc.addSubview(&list_stack);
+        pin_edges(&list_stack, &list_doc, edge_insets(10.0, 10.0, 10.0, 10.0));
+
+        if state.prefs.custom_engines.is_empty() {
+            let empty_lbl = make_wrapping_label(
+                mtm,
+                "No custom engines registered yet.\n\nClick \"Add Engine Folder…\" below to point to a custom Proton folder (containing files/bin/wine64), a custom Wine prefix (bin/wine), a GPTK build, or a .app bundle.",
+                12.0,
+                weight_regular(),
+                &color_tertiary_label(),
+            );
+            list_stack.addArrangedSubview(&empty_lbl);
+            stretch_to_parent(&empty_lbl, &list_stack);
+        } else {
+            for eng in &state.prefs.custom_engines {
+                let row = make_horizontal_stack(mtm, 10.0);
+
+                let info_col = make_vertical_stack(mtm, 2.0);
+                let title_str = format!("{}  [{}]", eng.name, eng.kind.display_name());
+                let name_lbl = make_label(mtm, &title_str, 13.0, weight_semibold(), &color_label());
+                let path_str = format!("{}  •  {}", eng.version, eng.root_path.display());
+                let path_lbl = make_label(
+                    mtm,
+                    &path_str,
+                    11.0,
+                    weight_regular(),
+                    &color_secondary_label(),
+                );
+                path_lbl.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
+                info_col.addArrangedSubview(&name_lbl);
+                info_col.addArrangedSubview(&path_lbl);
+                row.addArrangedSubview(&info_col);
+
+                row.addArrangedSubview(&make_flexible_spacer(mtm));
+
+                let d_rm = dispatch.clone();
+                let eng_id = eng.id.clone();
+                let rm_btn = make_push_button(mtm, "Remove", &bag, move || {
+                    d_rm(UiAction::RemoveCustomEngine(eng_id.clone()));
+                });
+                set_fixed_width(&rm_btn, 76.0);
+                row.addArrangedSubview(&rm_btn);
+
+                list_stack.addArrangedSubview(&row);
+                stretch_to_parent(&row, &list_stack);
+
+                let row_sep = make_separator(mtm);
+                list_stack.addArrangedSubview(&row_sep);
+                stretch_to_parent(&row_sep, &list_stack);
+            }
+        }
+
+        let scroll = make_scroll_view(mtm, &list_doc);
+        scroll.setBorderType(NSBorderType::BezelBorder);
+        set_fixed_height(&scroll, 225.0);
+        root.addArrangedSubview(&scroll);
+        stretch_to_parent(&scroll, &root);
+
+        let sep = make_separator(mtm);
+        root.addArrangedSubview(&sep);
+        stretch_to_parent(&sep, &root);
+
+        // Footer
+        let footer = make_horizontal_stack(mtm, 10.0);
+        let d_add = dispatch.clone();
+        let add_btn = make_push_button(mtm, "Add Engine Folder…", &bag, move || {
+            let panel = NSOpenPanel::openPanel(mtm);
+            panel.setTitle(Some(&ns_str(
+                "Select Custom Wine, Proton, GPTK, or .app Engine",
+            )));
+            panel.setCanChooseFiles(true);
+            panel.setCanChooseDirectories(true);
+            panel.setAllowsMultipleSelection(false);
+            if panel.runModal() == NSModalResponseOK {
+                if let Some(p) = panel
+                    .URL()
+                    .and_then(|u| u.path())
+                    .map(|s| PathBuf::from(s.to_string()))
+                {
+                    d_add(UiAction::AddCustomEngine(p));
+                }
+            }
+        });
+        add_btn.setBezelColor(Some(&color_control_accent()));
+        footer.addArrangedSubview(&add_btn);
+
+        footer.addArrangedSubview(&make_flexible_spacer(mtm));
+
+        let win_close = window.clone();
+        let close_btn = make_push_button(mtm, "Done", &bag, move || {
+            win_close.close();
+        });
+        close_btn.setKeyEquivalent(&ns_str("\r"));
+        footer.addArrangedSubview(&close_btn);
+
+        root.addArrangedSubview(&footer);
+        stretch_to_parent(&footer, &root);
+
+        self.present_window("custom_engines_manager", window, bag);
     }
 }
 

@@ -64,6 +64,8 @@ pub enum MenuAction {
     OpenGameControllers,
     OpenTaskManager,
     OpenInternetSettings,
+    OpenOptiScalerManager,
+    OpenCustomEnginesManager,
     SyncAssociations,
     UpdateCrossTies,
     ViewLogs,
@@ -650,6 +652,24 @@ impl MenuBar {
             &bag,
             &on_action,
             MenuAction::ShowHomeView,
+        ));
+        configure_menu.addItem(&action_item(
+            mtm,
+            "Manage Custom Engines…",
+            "",
+            NSEventModifierFlags::empty(),
+            &bag,
+            &on_action,
+            MenuAction::OpenCustomEnginesManager,
+        ));
+        configure_menu.addItem(&action_item(
+            mtm,
+            "FSR 4.1 / OptiScaler…",
+            "",
+            NSEventModifierFlags::empty(),
+            &bag,
+            &on_action,
+            MenuAction::OpenOptiScalerManager,
         ));
         configure_menu.addItem(&NSMenuItem::separatorItem(mtm));
 

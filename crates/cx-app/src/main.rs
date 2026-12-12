@@ -813,6 +813,21 @@ impl AppController {
             MenuAction::OpenInternetSettings => {
                 self.launch_standard_cp(selected_bottle_name, "inetcpl.cpl")
             }
+            MenuAction::OpenOptiScalerManager => {
+                if let Some(b) = fallback_bottle {
+                    self.enqueue_action(UiAction::ShowOptiScalerManager(b));
+                } else {
+                    show_alert(
+                        self.mtm,
+                        "No Bottles Found",
+                        "Create a bottle first before configuring FSR 4.1 / OptiScaler.",
+                        false,
+                    );
+                }
+            }
+            MenuAction::OpenCustomEnginesManager => {
+                self.enqueue_action(UiAction::ShowCustomEnginesManager);
+            }
             MenuAction::UpdateCrossTies => {
                 self.enqueue_action(UiAction::UpdateCrossTiesOnline);
             }
@@ -1230,6 +1245,213 @@ impl AppController {
                 }
                 self.refresh_bottles_sync();
                 self.sync_all_ui(false);
+            }
+            UiAction::SetMetalHud(name, enabled) => {
+                if let (Some(engine), Some(bottle)) = (
+                    self.state.borrow().make_engine(),
+                    self.state.borrow().bottle_by_name(&name).cloned(),
+                ) {
+                    if let Err(e) = engine.set_metal_hud(&bottle, enabled) {
+                        show_alert(
+                            self.mtm,
+                            "Metal HUD Setting Failed",
+                            &format!("{:#}", e),
+                            true,
+                        );
+                    }
+                }
+                self.refresh_bottles_sync();
+                self.sync_all_ui(false);
+            }
+            UiAction::SetBottleFsr4 {
+                bottle,
+                enabled,
+                config,
+            } => {
+                if let (Some(engine), Some(b)) = (
+                    self.state.borrow().make_engine(),
+                    self.state.borrow().bottle_by_name(&bottle).cloned(),
+                ) {
+                    if let Err(e) = engine.set_bottle_fsr4(&b, enabled, &config) {
+                        show_alert(
+                            self.mtm,
+                            "FSR 4.1 Setting Failed",
+                            &format!("{:#}", e),
+                            true,
+                        );
+                    }
+                }
+                self.refresh_bottles_sync();
+                self.sync_all_ui(false);
+            }
+            UiAction::ShowOptiScalerManager(name) => {
+                let st = self.state.borrow();
+                if let Some(b) = st.bottle_by_name(&name) {
+                    self.sheets
+                        .extra
+                        .show_optiscaler_window(self.mtm, b, &st, &dispatch);
+                }
+            }
+            UiAction::DownloadOptiScaler { bottle, nightly } => {
+                let Some((engine, tx)) = self.engine_and_tx() else {
+                    return;
+                };
+                let channel = if nightly { "Nightly (Opti v10)" } else { "Stable" };
+                self.mark_bottle_busy(&bottle, &format!("Downloading OptiScaler {}…", channel));
+                std::thread::spawn(move || {
+                    let res = engine
+                        .download_optiscaler(nightly)
+                        .map(|(tag, dir)| {
+                            format!(
+                                "Downloaded OptiScaler {} to {}.\n\nRe-open FSR 4.1 Setup to inject it into a game.",
+                                tag,
+                                dir.display()
+                            )
+                        })
+                        .map_err(|e| format!("{:#}", e));
+                    let _ = tx.send(BackgroundEvent::BottleOperationDone {
+                        title: "OptiScaler Download".into(),
+                        result: res,
+                        select_bottle: None,
+                    });
+                });
+            }
+            UiAction::InjectOptiScaler {
+                bottle,
+                game_dir,
+                config,
+            } => {
+                let Some((engine, tx)) = self.engine_and_tx() else {
+                    return;
+                };
+                let Some(b) = self.state.borrow().bottle_by_name(&bottle).cloned() else {
+                    return;
+                };
+                self.mark_bottle_busy(&bottle, "Injecting OptiScaler + FSR 4.1…");
+                std::thread::spawn(move || {
+                    let res = engine
+                        .inject_optiscaler_into_game(&b, &game_dir, &config)
+                        .map(|m| {
+                            format!(
+                                "Injected OptiScaler {} ({}) into {}.\n\nBottle WINEDLLOVERRIDES and FSR 4.1 environment variables have been configured. Launch your game and press Insert to open the in-game OptiScaler GUI.",
+                                m.version,
+                                m.proxy_dll,
+                                game_dir.display()
+                            )
+                        })
+                        .map_err(|e| format!("{:#}", e));
+                    let _ = tx.send(BackgroundEvent::BottleOperationDone {
+                        title: "FSR 4.1 / OptiScaler Injected".into(),
+                        result: res,
+                        select_bottle: None,
+                    });
+                });
+            }
+            UiAction::RemoveOptiScaler { bottle, game_dir } => {
+                let Some((engine, tx)) = self.engine_and_tx() else {
+                    return;
+                };
+                self.mark_bottle_busy(&bottle, "Removing OptiScaler…");
+                std::thread::spawn(move || {
+                    let res = engine
+                        .remove_optiscaler_from_game(&game_dir)
+                        .map(|n| {
+                            format!(
+                                "Removed {} OptiScaler file(s) from {} and restored any original backed-up DLLs.",
+                                n,
+                                game_dir.display()
+                            )
+                        })
+                        .map_err(|e| format!("{:#}", e));
+                    let _ = tx.send(BackgroundEvent::BottleOperationDone {
+                        title: "Remove OptiScaler".into(),
+                        result: res,
+                        select_bottle: None,
+                    });
+                });
+            }
+            UiAction::ShowCustomEnginesManager => {
+                let st = self.state.borrow();
+                self.sheets
+                    .extra
+                    .show_custom_engines_window(self.mtm, &st, &dispatch);
+            }
+            UiAction::AddCustomEngine(path) => {
+                match cx_core::CustomEngineProfile::inspect_directory(&path) {
+                    Ok(profile) => {
+                        let summary = format!(
+                            "Registered '{}' ({}, {}). You can now assign it per bottle under Advanced Settings → Engine.",
+                            profile.name,
+                            profile.kind.display_name(),
+                            profile.version
+                        );
+                        {
+                            let mut st = self.state.borrow_mut();
+                            st.prefs
+                                .custom_engines
+                                .retain(|e| e.root_path != profile.root_path);
+                            st.prefs.custom_engines.push(profile);
+                            let _ = st.prefs.save();
+                        }
+                        self.sync_all_ui(false);
+                        let st = self.state.borrow();
+                        self.sheets
+                            .extra
+                            .show_custom_engines_window(self.mtm, &st, &dispatch);
+                        drop(st);
+                        show_alert(self.mtm, "Custom Engine Added", &summary, false);
+                    }
+                    Err(e) => {
+                        show_alert(
+                            self.mtm,
+                            "Invalid Wine / Proton Engine",
+                            &format!("{:#}", e),
+                            true,
+                        );
+                    }
+                }
+            }
+            UiAction::RemoveCustomEngine(id) => {
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.prefs.custom_engines.retain(|e| e.id != id);
+                    let _ = st.prefs.save();
+                }
+                self.sync_all_ui(false);
+                let st = self.state.borrow();
+                self.sheets
+                    .extra
+                    .show_custom_engines_window(self.mtm, &st, &dispatch);
+            }
+            UiAction::SetBottleEngine { bottle, engine_id } => {
+                let Some((engine, tx)) = self.engine_and_tx() else {
+                    return;
+                };
+                let (b_opt, profile_opt) = {
+                    let st = self.state.borrow();
+                    let b = st.bottle_by_name(&bottle).cloned();
+                    let p = engine_id.as_ref().and_then(|id| {
+                        st.prefs
+                            .custom_engines
+                            .iter()
+                            .find(|e| &e.id == id)
+                            .cloned()
+                    });
+                    (b, p)
+                };
+                let Some(b) = b_opt else { return };
+                self.mark_bottle_busy(&bottle, "Switching Wine engine…");
+                std::thread::spawn(move || {
+                    let res = engine
+                        .set_bottle_engine(&b, profile_opt.as_ref())
+                        .map(|_| String::new())
+                        .map_err(|e| format!("{:#}", e));
+                    let _ = tx.send(BackgroundEvent::BottleOperationDone {
+                        title: "Bottle Engine".into(),
+                        result: res,
+                        select_bottle: None,
+                    });
+                });
             }
             UiAction::SetMsync(name, enabled) => {
                 let Some((engine, tx)) = self.engine_and_tx() else { return };

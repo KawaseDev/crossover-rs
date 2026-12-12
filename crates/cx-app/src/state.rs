@@ -8,8 +8,8 @@ use std::sync::{mpsc, Arc};
 use cx_catalog::{AppProfile, SoftwareCatalog};
 use cx_core::{
     AppPreferences, BottleInfo, BottleTemplate, ControlPanelEntry, EnginePaths, GraphicsBackend,
-    HostCapabilities, InstalledSoftware, LauncherEntry, ReleaseInfo, RunOptions, UpdateCheckResult,
-    UserPaths, VulkanBackend,
+    HostCapabilities, InstalledSoftware, LauncherEntry, OptiScalerConfig, ReleaseInfo, RunOptions,
+    UpdateCheckResult, UserPaths, VulkanBackend,
 };
 use cx_engine::WineEngine;
 
@@ -215,6 +215,33 @@ pub enum UiAction {
     SetGraphicsBackend(String, GraphicsBackend),
     SetVulkanBackend(String, VulkanBackend),
     SetDlss(String, bool),
+    SetMetalHud(String, bool),
+    SetBottleFsr4 {
+        bottle: String,
+        enabled: bool,
+        config: OptiScalerConfig,
+    },
+    ShowOptiScalerManager(String),
+    DownloadOptiScaler {
+        bottle: String,
+        nightly: bool,
+    },
+    InjectOptiScaler {
+        bottle: String,
+        game_dir: PathBuf,
+        config: OptiScalerConfig,
+    },
+    RemoveOptiScaler {
+        bottle: String,
+        game_dir: PathBuf,
+    },
+    ShowCustomEnginesManager,
+    AddCustomEngine(PathBuf),
+    RemoveCustomEngine(String),
+    SetBottleEngine {
+        bottle: String,
+        engine_id: Option<String>,
+    },
     SetMsync(String, bool),
     SetHighResolution(String, bool),
     SetPreview(String, bool),

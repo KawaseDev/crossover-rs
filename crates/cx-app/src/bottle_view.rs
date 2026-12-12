@@ -967,6 +967,69 @@ impl BottleView {
         );
         section.content.setSpacing(6.0);
 
+        // 0. Engine selector (Default CrossOver Wine or registered custom Wine / Proton / GPTK)
+        {
+            let popup = NSPopUpButton::initWithFrame_pullsDown(
+                NSPopUpButton::alloc(mtm),
+                NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(115.0, 24.0)),
+                false,
+            );
+            popup.setTranslatesAutoresizingMaskIntoConstraints(false);
+            popup.setControlSize(NSControlSize::Small);
+            popup.setFont(Some(&font_system(12.0)));
+            set_fixed_width(&popup, 115.0);
+
+            popup.addItemWithTitle(&ns_str("Default"));
+            let mut selected_idx: isize = 0;
+            let custom_ids: Vec<String> = state
+                .prefs
+                .custom_engines
+                .iter()
+                .map(|e| e.id.clone())
+                .collect();
+            for (i, eng) in state.prefs.custom_engines.iter().enumerate() {
+                popup.addItemWithTitle(&ns_str(&eng.name));
+                if bottle.settings.custom_engine_id.as_deref() == Some(eng.id.as_str()) {
+                    selected_idx = (i + 1) as isize;
+                }
+            }
+            if let Some(menu) = popup.menu() {
+                menu.addItem(&NSMenuItem::separatorItem(mtm));
+            }
+            popup.addItemWithTitle(&ns_str("Manage Engines…"));
+            let manage_idx = (custom_ids.len() + 2) as isize;
+            popup.selectItemAtIndex(selected_idx);
+            popup.setToolTip(Some(&ns_str(
+                "Select Wine, Proton, or custom engine for this bottle",
+            )));
+
+            let popup_ref = popup.clone();
+            self.bag.bind_popup(&popup, {
+                let d = dispatch.clone();
+                let bname = bottle.name.clone();
+                let ids = custom_ids;
+                move |idx| {
+                    if idx == manage_idx {
+                        popup_ref.selectItemAtIndex(selected_idx);
+                        d(UiAction::ShowCustomEnginesManager);
+                    } else if idx == 0 {
+                        d(UiAction::SetBottleEngine {
+                            bottle: bname.clone(),
+                            engine_id: None,
+                        });
+                    } else if let Some(eid) = ids.get((idx - 1) as usize) {
+                        d(UiAction::SetBottleEngine {
+                            bottle: bname.clone(),
+                            engine_id: Some(eid.clone()),
+                        });
+                    }
+                }
+            });
+
+            let row = make_setting_row(mtm, "Engine", &popup, true, Some("Wine / Proton engine for this bottle"));
+            add_full_width(&section.content, &row);
+        }
+
         // 1. Graphics popup
         {
             let popup = NSPopUpButton::initWithFrame_pullsDown(
@@ -1064,6 +1127,64 @@ impl BottleView {
                 move |enabled| d(UiAction::SetDlss(bname.clone(), enabled))
             });
             let row = make_setting_row(mtm, "DLSS", &sw, true, Some(tip));
+            add_full_width(&section.content, &row);
+        }
+
+        // 3b. FSR 4.1 / OptiScaler toggle + Configure link
+        {
+            let row = make_horizontal_stack(mtm, 6.0);
+            let tip = "OptiScaler + FSR 4.1 (INT8 / FP8) upscaler injector with in-game GUI (Insert key)";
+            let lbl = make_label(mtm, "FSR 4.1", 12.0, weight_regular(), &color_label());
+            lbl.setToolTip(Some(&ns_str(tip)));
+            let cfg_btn = make_link_button(mtm, "Setup…", &self.bag, {
+                let d = dispatch.clone();
+                let bname = bottle.name.clone();
+                move || d(UiAction::ShowOptiScalerManager(bname.clone()))
+            });
+            cfg_btn.setToolTip(Some(&ns_str("Download, configure, and inject OptiScaler + FSR 4.1 into games")));
+
+            let spacer = NSView::initWithFrame(
+                NSView::alloc(mtm),
+                NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1.0, 1.0)),
+            );
+            spacer.setTranslatesAutoresizingMaskIntoConstraints(false);
+            spacer.setContentHuggingPriority_forOrientation(1.0, NSLayoutConstraintOrientation::Horizontal);
+
+            let sw = make_switch(mtm, bottle.settings.fsr4_enabled);
+            sw.setToolTip(Some(&ns_str(tip)));
+            self.bag.bind_switch(&sw, {
+                let d = dispatch.clone();
+                let bname = bottle.name.clone();
+                let cfg = bottle.settings.optiscaler.clone();
+                move |enabled| {
+                    let mut next = cfg.clone();
+                    next.enabled = enabled;
+                    d(UiAction::SetBottleFsr4 {
+                        bottle: bname.clone(),
+                        enabled,
+                        config: next,
+                    });
+                }
+            });
+
+            row.addArrangedSubview(&lbl);
+            row.addArrangedSubview(&cfg_btn);
+            row.addArrangedSubview(&spacer);
+            row.addArrangedSubview(&sw);
+            add_full_width(&section.content, &row);
+        }
+
+        // 3c. Metal Performance HUD switch
+        {
+            let sw = make_switch(mtm, bottle.settings.metal_hud);
+            let tip = "Show Apple's Metal Performance HUD (FPS, GPU frametime, memory) in-game (Shift+F9)";
+            sw.setToolTip(Some(&ns_str(tip)));
+            self.bag.bind_switch(&sw, {
+                let d = dispatch.clone();
+                let bname = bottle.name.clone();
+                move |enabled| d(UiAction::SetMetalHud(bname.clone(), enabled))
+            });
+            let row = make_setting_row(mtm, "Metal HUD", &sw, true, Some(tip));
             add_full_width(&section.content, &row);
         }
 

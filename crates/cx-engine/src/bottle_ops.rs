@@ -193,7 +193,7 @@ impl WineEngine {
             shortcut_vk: ini
                 .get("OptiScaler", "ShortcutVk")
                 .and_then(|s| s.parse::<i32>().ok())
-                .unwrap_or(0x2D),
+                .unwrap_or(0xDD),
             frame_gen: ini
                 .get("OptiScaler", "FrameGen")
                 .map(cx_core::FrameGenMode::from_ini)

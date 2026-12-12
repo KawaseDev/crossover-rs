@@ -1942,7 +1942,7 @@ impl ExtraSheets {
         dispatch: &ActionDispatcher,
     ) {
         let title = format!("FSR 4.1 & OptiScaler — {}", bottle.name);
-        let window = make_dialog_window(mtm, &title, 610.0, 670.0);
+        let window = make_dialog_window(mtm, &title, 610.0, 700.0);
         let bag = RetainBag::new();
         let content = window.contentView().expect("dialog window has contentView");
 
@@ -1953,7 +1953,7 @@ impl ExtraSheets {
         // Intro header
         let hdr = make_wrapping_label(
             mtm,
-            "Inject OptiScaler (optiscaler/OptiScaler) into any Windows game in this bottle to unlock FSR 4.1 (INT8 any-GPU or Native FP8), FSR 3.1, XeSS, DLSS→MetalFX, Frame Generation, and the in-game ImGui overlay (press Insert in-game).",
+            "Inject OptiScaler (optiscaler/OptiScaler) into any Windows game in this bottle to unlock FSR 4.1 (INT8 any-GPU or Native FP8), FSR 3.1, XeSS, DLSS→MetalFX, Frame Generation, and the in-game ImGui overlay.",
             12.0,
             weight_regular(),
             &color_secondary_label(),
@@ -2193,9 +2193,22 @@ impl ExtraSheets {
         root.addArrangedSubview(&fg_row);
         stretch_to_parent(&fg_row, &root);
 
+        let hotkey_popup = make_popup(mtm);
+        let mut hk_sel: isize = 0;
+        for (i, (vk, label)) in cx_core::MENU_HOTKEY_PRESETS.iter().enumerate() {
+            hotkey_popup.addItemWithTitle(&ns_str(label));
+            if *vk == cfg.shortcut_vk {
+                hk_sel = i as isize;
+            }
+        }
+        hotkey_popup.selectItemAtIndex(hk_sel);
+        let hk_row = make_form_row(mtm, "Menu Hotkey:", 120.0, &hotkey_popup);
+        root.addArrangedSubview(&hk_row);
+        stretch_to_parent(&hk_row, &root);
+
         let overlay_cb = make_checkbox(
             mtm,
-            "Enable In-Game Overlay GUI (toggle with Insert key)",
+            "Enable In-Game Overlay GUI",
             cfg.enable_overlay,
             &bag,
             |_| {},
@@ -2276,12 +2289,12 @@ impl ExtraSheets {
             let mode_p = mode_popup.clone();
             let preset_p = preset_popup.clone();
             let fg_p = fg_popup.clone();
+            let hk_p = hotkey_popup.clone();
             let ov_c = overlay_cb.clone();
             let sp_c = spoof_cb.clone();
             let en_c = env_cb.clone();
             let wm_c = watermark_cb.clone();
             let dll_f = dll_field.clone();
-            let shortcut_vk = cfg.shortcut_vk;
             Rc::new(move |enabled: bool| -> OptiScalerConfig {
                 let proxy = ProxyDllName::ALL
                     .get(proxy_p.indexOfSelectedItem().max(0) as usize)
@@ -2296,6 +2309,10 @@ impl ExtraSheets {
                     .get(fg_p.indexOfSelectedItem().max(0) as usize)
                     .copied()
                     .unwrap_or(FrameGenMode::Disabled);
+                let shortcut_vk = cx_core::MENU_HOTKEY_PRESETS
+                    .get(hk_p.indexOfSelectedItem().max(0) as usize)
+                    .map(|(vk, _)| *vk)
+                    .unwrap_or(0xDD);
                 let dll_str = dll_f.stringValue().to_string();
                 let custom_fsr4_dll = if dll_str.trim().is_empty() {
                     None
@@ -2380,7 +2397,7 @@ impl ExtraSheets {
         enum OptiTaskMsg {
             Progress(f64, String),
             Downloaded(Result<(String, PathBuf), String>),
-            Injected(Result<(String, String, PathBuf), String>),
+            Injected(Result<(String, String, PathBuf, i32), String>),
         }
 
         let start_progress_poll = {
@@ -2497,12 +2514,13 @@ impl ExtraSheets {
                                 let _ = target_t.borrow_mut().take();
                                 d_t(UiAction::RefreshBottles);
                                 match res {
-                                    Ok((version, proxy, game_dir)) => {
+                                    Ok((version, proxy, game_dir, hk_vk)) => {
+                                        let hk_name = cx_core::menu_hotkey_name(hk_vk);
                                         bar_t.setDoubleValue(100.0);
                                         lbl_t.setTextColor(Some(&color_system_green()));
                                         lbl_t.setStringValue(&ns_str(&format!(
-                                            "Injected OptiScaler {} ({}) — press Insert in-game for GUI.",
-                                            version, proxy
+                                            "Injected OptiScaler {} ({}) — press {} in-game for GUI.",
+                                            version, proxy, hk_name
                                         )));
                                         rt_t.setTextColor(Some(&color_system_green()));
                                         rt_t.setStringValue(&ns_str(&format!(
@@ -2513,10 +2531,11 @@ impl ExtraSheets {
                                         alert.setAlertStyle(NSAlertStyle::Informational);
                                         alert.setMessageText(&ns_str("FSR 4.1 / OptiScaler Injected"));
                                         alert.setInformativeText(&ns_str(&format!(
-                                            "Injected OptiScaler {} ({}) into {}.\n\nBottle WINEDLLOVERRIDES and FSR 4.1 environment variables have been configured. Launch your game and press Insert to open the in-game OptiScaler GUI.",
+                                            "Injected OptiScaler {} ({}) into {}.\n\nBottle WINEDLLOVERRIDES and FSR 4.1 environment variables have been configured. Launch your game and press {} to open the in-game OptiScaler GUI.",
                                             version,
                                             proxy,
-                                            game_dir.display()
+                                            game_dir.display(),
+                                            hk_name
                                         )));
                                         alert.addButtonWithTitle(&ns_str("OK"));
                                         alert.runModal();
@@ -2634,6 +2653,7 @@ impl ExtraSheets {
                     return;
                 };
                 let next_cfg = read_inj(true);
+                let hk_vk = next_cfg.shortcut_vk;
                 let game_dir = PathBuf::from(trimmed);
                 let b_clone = bottle_i.clone();
                 let (tx, rx) = mpsc::channel();
@@ -2648,7 +2668,7 @@ impl ExtraSheets {
                                 let _ = tx.send(OptiTaskMsg::Progress(frac, msg.to_string()));
                             },
                         )
-                        .map(|m| (m.version, m.proxy_dll, game_dir))
+                        .map(|m| (m.version, m.proxy_dll, game_dir, hk_vk))
                         .map_err(|e| format!("{:#}", e));
                     let _ = tx.send(OptiTaskMsg::Injected(res));
                 });
